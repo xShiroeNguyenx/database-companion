@@ -606,7 +606,7 @@ fn index_diff(stmts: &mut Vec<String>, from: &TableDef, to: &TableDef, table: &s
         from.indexes.iter().map(|i| (i.name.as_str(), i)).collect();
     let to_ix: std::collections::HashMap<&str, _> =
         to.indexes.iter().map(|i| (i.name.as_str(), i)).collect();
-    for (name, _) in from_ix.iter() {
+    for name in from_ix.keys() {
         if !to_ix.contains_key(name) {
             stmts.push(format!("DROP INDEX {}", q(name)));
         }

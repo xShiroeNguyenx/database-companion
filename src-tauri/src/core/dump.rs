@@ -272,15 +272,16 @@ pub fn object_file_name(name: &str, kind: &str, gz: bool, used: &mut HashSet<Str
 }
 
 /// Where dump text goes: a buffered file, gzip-compressed or not.
+/// The encoder is boxed: its compressor state dwarfs the plain writer.
 pub enum Sink {
     Plain(BufWriter<File>),
-    Gz(GzEncoder<BufWriter<File>>),
+    Gz(Box<GzEncoder<BufWriter<File>>>),
 }
 
 impl Sink {
     pub fn create(path: &std::path::Path, gz: bool) -> std::io::Result<Self> {
         let w = BufWriter::new(File::create(path)?);
-        Ok(if gz { Sink::Gz(GzEncoder::new(w, Compression::default())) } else { Sink::Plain(w) })
+        Ok(if gz { Sink::Gz(Box::new(GzEncoder::new(w, Compression::default()))) } else { Sink::Plain(w) })
     }
 
     /// Flush everything (and the gzip trailer); errors surface here.
