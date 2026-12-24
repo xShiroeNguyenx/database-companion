@@ -6,7 +6,7 @@
 
 ![Nền tảng](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![Engine](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![Phiên bản](https://img.shields.io/badge/version-1.1.0-success)
+![Phiên bản](https://img.shields.io/badge/version-1.2.0-success)
 ![Stack](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -202,7 +202,7 @@ Xem [PLAN.md](PLAN.md) để biết thiết kế kỹ thuật đầy đủ và l
 ## Roadmap & changelog
 
 - **[ROADMAP.vi.md](ROADMAP.vi.md)** — các cột mốc đã phát hành và những gì đang cân nhắc tiếp theo.
-- **[CHANGELOG.vi.md](CHANGELOG.vi.md)** — lịch sử phiên bản (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0).
+- **[CHANGELOG.vi.md](CHANGELOG.vi.md)** — lịch sử phiên bản (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0).
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — cách viết một manifest plugin.
 - **[docs/UPDATES.md](docs/UPDATES.md)** — bật cập nhật trong ứng dụng cho bản build của bạn.
 

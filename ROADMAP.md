@@ -39,7 +39,7 @@ Polish, safety, and the advanced feature set.
 - AI SQL — generate, explain, and optimize queries with Anthropic Claude or Google Gemini (bring your own key).
 - Reliability: correct handling of large (>4 KB) values in export/dump/transfer; continuous integration workflow.
 
-### ✅ v1.1.0 — Profiling, plugins & teams *(current)*
+### ✅ v1.1.0 — Profiling, plugins & teams
 The post‑1.0 roadmap, delivered.
 
 - **Query profiling** — a visual plan viewer with per‑step cost heat bars, measured timings via `ANALYZE`, and a flag when the planner's row estimate is off by more than 10×.
@@ -50,17 +50,15 @@ The post‑1.0 roadmap, delivered.
 - **Auto‑update** — in‑app updates via `tauri-plugin-updater` (needs a signing key and release endpoint; see `docs/UPDATES.md`).
 - **Cross‑platform builds** — CI and release workflows for Windows, macOS (Intel + Apple Silicon) and Linux, with the native credential store on each.
 
----
+### ✅ v1.2.0 — HeidiSQL catch‑up *(current)*
+Closing the gaps with HeidiSQL in the features used every day.
 
-## In progress — v1.2.0 (M6)
-
-Closing the gaps with HeidiSQL, starting with the features used every day.
-
-- ✅ **Grid & data editing** — quick filters from a cell, foreign‑key navigation and lookup, ENUM/SET and date/time editors, load/save BLOBs from files, multi‑column sort, hidden columns, duplicate a row without its keys.
-- ✅ **SQL execution** — a log of every statement the app sends, MySQL `DELIMITER` support, run the statement under the cursor, run routines with parameters, create‑object templates.
-- ✅ **Database‑wide tools** — find text in every table, generate test data, bulk table edits, object sizes.
-- ✅ **Export & dump** — HTML / Markdown / XML / JSON Lines and more SQL variants; richer dump options; smarter CSV import.
-- ✅ **Connections & admin** — connection folders, startup scripts, query timeouts, keep‑alive, hidden databases, SSL client certificates, editing server variables, FLUSH, user passwords, SQLite ATTACH.
+- **Grid & data editing** — quick filters from a cell, foreign‑key navigation and lookup, ENUM/SET and date/time editors, load/save BLOBs from files, multi‑column sort, hidden columns, duplicate a row without its keys.
+- **SQL execution** — a log of every statement the app sends, MySQL `DELIMITER` support, run the statement under the cursor, run routines with parameters, create‑object templates.
+- **Database‑wide tools** — find text in every table, generate test data, bulk table edits, object sizes.
+- **Export & dump** — HTML / Markdown / XML / JSON Lines and more SQL variants; richer dump options; smarter CSV import.
+- **Connections & admin** — connection folders, startup scripts, query timeouts, keep‑alive, hidden databases, SSL client certificates, editing server variables, FLUSH, user passwords, SQLite ATTACH.
+- **In‑app updates** — switched on, with signed releases published on GitHub.
 
 ---
 

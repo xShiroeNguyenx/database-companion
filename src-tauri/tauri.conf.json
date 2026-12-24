@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Database Companion",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "identifier": "com.nguyenkhanh.databasecompanion",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -25,8 +25,8 @@
   },
   "plugins": {
     "updater": {
-      "endpoints": ["https://example.invalid/database-companion/{{target}}-{{arch}}/{{current_version}}"],
-      "pubkey": "",
+      "endpoints": ["https://github.com/xShiroeNguyenx/database-companion/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk4MEZFMjY4NzQwRTM0QzUKUldURk5BNTBhT0lQbU50UnNZVitLN1p6cW9NVjFXSWJCZElsQzFTYkloU1NGcDRpUE85eVBHYnQK",
       "windows": {
         "installMode": "passive"
       }

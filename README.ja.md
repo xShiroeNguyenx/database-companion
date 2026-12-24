@@ -6,7 +6,7 @@
 
 ![プラットフォーム](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![エンジン](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![バージョン](https://img.shields.io/badge/version-1.1.0-success)
+![バージョン](https://img.shields.io/badge/version-1.2.0-success)
 ![スタック](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -202,7 +202,7 @@ src-tauri/src/
 ## ロードマップと変更履歴
 
 - **[ROADMAP.ja.md](ROADMAP.ja.md)** — リリース済みのマイルストーンと、次に検討中の項目。
-- **[CHANGELOG.ja.md](CHANGELOG.ja.md)** — バージョン履歴（v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0）。
+- **[CHANGELOG.ja.md](CHANGELOG.ja.md)** — バージョン履歴（v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0）。
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — プラグインマニフェストの書き方。
 - **[docs/UPDATES.md](docs/UPDATES.md)** — 自分のビルドでアプリ内更新を有効にする方法。
 

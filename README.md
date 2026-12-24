@@ -6,7 +6,7 @@
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![Engines](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![Version](https://img.shields.io/badge/version-1.1.0-success)
+![Version](https://img.shields.io/badge/version-1.2.0-success)
 ![Stack](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -202,7 +202,7 @@ See [PLAN.md](PLAN.md) for the full technical design and rationale.
 ## Roadmap & changelog
 
 - **[ROADMAP.md](ROADMAP.md)** — shipped milestones and what's under consideration next.
-- **[CHANGELOG.md](CHANGELOG.md)** — version history (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0).
+- **[CHANGELOG.md](CHANGELOG.md)** — version history (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0).
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — writing a plugin manifest.
 - **[docs/UPDATES.md](docs/UPDATES.md)** — enabling in‑app updates for your own builds.
 

@@ -1,9 +1,10 @@
 # Enabling in-app updates
 
-The app ships with `tauri-plugin-updater` wired up (Settings → **Updates** →
-*Check for updates*), but with a **placeholder endpoint and no signing key** —
-so a fresh clone reports "Updates are not configured yet" instead of silently
-doing nothing. Three steps switch it on.
+Updates are switched on since v1.2.0 (Settings → **Updates** → *Check for
+updates*): `tauri.conf.json` points at the `latest.json` of this repository's
+newest published GitHub release and carries the project's public key. A fork
+must replace **both** with its own (steps 1–3), or its builds would check this
+project's releases and reject them for a foreign signature.
 
 ## 1. Generate a signing keypair
 
@@ -54,8 +55,8 @@ In the GitHub repository, **Settings → Secrets and variables → Actions**:
 3. Tag and push:
 
    ```bash
-   git tag v1.1.0
-   git push origin v1.1.0
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
    ```
 
 4. The workflow opens a **draft** release. Check the artifacts, then publish it —

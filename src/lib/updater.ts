@@ -22,19 +22,34 @@ export interface UpdateInfo {
 
 export class UpdaterNotConfigured extends Error {}
 
-function friendly(e: unknown): Error {
+/**
+ * A plugin error as a sentence that names the cause. Exported for tests.
+ * Only a missing key or placeholder endpoint counts as "not configured"; a
+ * signature that fails to verify is a rejected update, never a setup hint.
+ */
+export function friendlyUpdateError(e: unknown): Error {
   const msg = String((e as { message?: string })?.message ?? e);
-  if (/pub ?key|public key|minisign|signature/i.test(msg)) {
+  if (/example\.invalid/i.test(msg)) {
+    return new UpdaterNotConfigured(
+      "Update server unreachable: the release endpoint is still a placeholder. " +
+        "See docs/UPDATES.md to point it at your releases.",
+    );
+  }
+  // A key problem (empty, undecodable) mentions the key; a bad signature talks about verifying.
+  if (/pub ?key|public key/i.test(msg) && !/verif/i.test(msg)) {
     return new UpdaterNotConfigured(
       "Updates are not configured yet: this build has no signing public key. " +
         "See docs/UPDATES.md to generate a keypair and set the endpoint.",
     );
   }
-  if (/example\.invalid|dns|failed to lookup|connect|network|request/i.test(msg)) {
-    return new UpdaterNotConfigured(
-      "Update server unreachable — the release endpoint is still a placeholder. " +
-        "See docs/UPDATES.md to point it at your releases.",
-    );
+  if (/signature|minisign/i.test(msg)) {
+    return new Error(`The update was rejected: its signature did not verify against this build's key (${msg}).`);
+  }
+  if (/\b404\b|not found|valid release json/i.test(msg)) {
+    return new Error(`No published release was found at the update endpoint yet (${msg}).`);
+  }
+  if (/dns|failed to lookup|connect|network|timed? ?out|request/i.test(msg)) {
+    return new Error(`Could not reach the update server; check the internet connection (${msg}).`);
   }
   return new Error(msg);
 }
@@ -52,7 +67,7 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
       handle: update,
     };
   } catch (e) {
-    throw friendly(e);
+    throw friendlyUpdateError(e);
   }
 }
 
@@ -83,7 +98,7 @@ export async function installUpdate(
       }
     });
   } catch (e) {
-    throw friendly(e);
+    throw friendlyUpdateError(e);
   }
   await relaunch();
 }

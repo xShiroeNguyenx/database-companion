@@ -6,7 +6,7 @@ All notable changes to Database Companion are documented here. The format is bas
 
 ---
 
-## [Unreleased]
+## [1.2.0] — 2026-12-24
 
 Grid, data-editing, query-workflow, connection and server-admin features that HeidiSQL users rely on daily (roadmap M6, parts 1–5).
 
@@ -51,6 +51,7 @@ Grid, data-editing, query-workflow, connection and server-admin features that He
 - CSV export no longer holds the whole file in memory before writing it, and a full disk is reported as an error instead of a finished export.
 - Cell editors in the grid could not open: the page lacked the `#portal` element glide-data-grid renders them into (it only logged an error).
 - *User management* put a new user's password into the editable SQL text, from where it reached the query history and the SQL log; a password or user name containing `'` also broke the statement. Grant lookups and templates now escape user and host names too.
+- Update errors blamed a placeholder endpoint for any network failure and called a signature that failed to verify "not configured"; they now say whether the server is unreachable, no release is published yet, or the update was rejected.
 
 ### Changed
 - *Copy as CSV / TSV / JSON / SQL INSERT* moved into a *Copy selection as* submenu.
@@ -59,6 +60,7 @@ Grid, data-editing, query-workflow, connection and server-admin features that He
 - SQL export quotes table and column names, and writes booleans as `1`/`0` on MySQL/MariaDB and SQLite.
 - Dumps disable foreign-key checks by default (MySQL/MariaDB, SQLite), so tables load in any order.
 - The health ping follows each connection's own interval instead of a fixed 30 seconds, and its error says why it failed.
+- In-app updates are switched on: release builds are signed and the app checks the `latest.json` of the newest published GitHub release. The release workflow stops at once, naming the missing secret, when the signing key is absent instead of failing after a full build.
 
 ---
 
@@ -146,6 +148,8 @@ Initial core release: a working multi‑engine database client.
 
 ---
 
+[1.2.0]: #120--2026-12-24
+[1.1.0]: #110--2026-08-30
 [1.0.0]: #100--2026-07-12
 [0.9.0]: #090--2026-06-21
 [0.8.0]: #080--2026-06-11

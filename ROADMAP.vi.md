@@ -39,7 +39,7 @@ Hoàn thiện, an toàn và bộ tính năng nâng cao.
 - AI SQL — sinh, giải thích và tối ưu truy vấn với Anthropic Claude hoặc Google Gemini (dùng key của bạn).
 - Độ tin cậy: xử lý đúng các giá trị lớn (>4 KB) khi export/dump/transfer; quy trình tích hợp liên tục (CI).
 
-### ✅ v1.1.0 — Profiling, plugin & làm việc nhóm *(hiện tại)*
+### ✅ v1.1.0 — Profiling, plugin & làm việc nhóm
 Toàn bộ roadmap sau 1.0 đã được hiện thực.
 
 - **Query profiling** — trình xem query‑plan trực quan: thanh nhiệt theo chi phí riêng của từng bước, thời gian đo thật qua `ANALYZE`, và cảnh báo khi ước lượng số dòng lệch hơn 10×.
@@ -50,17 +50,15 @@ Toàn bộ roadmap sau 1.0 đã được hiện thực.
 - **Tự động cập nhật** — cập nhật trong ứng dụng qua `tauri-plugin-updater` (cần khóa ký và endpoint phát hành; xem `docs/UPDATES.md`).
 - **Build đa nền tảng** — CI và workflow release cho Windows, macOS (Intel + Apple Silicon) và Linux, mỗi nền tảng dùng kho credential gốc của hệ điều hành.
 
----
+### ✅ v1.2.0 — Bắt kịp HeidiSQL *(hiện tại)*
+Bắt kịp những tính năng HeidiSQL có, ở những gì dùng hằng ngày.
 
-## Đang làm — v1.2.0 (M6)
-
-Bắt kịp những tính năng HeidiSQL có, bắt đầu từ những gì dùng hằng ngày.
-
-- ✅ **Lưới & sửa dữ liệu** — lọc nhanh từ một ô, đi theo và tra cứu khoá ngoại, editor ENUM/SET và ngày giờ, nạp/lưu BLOB từ file, sắp xếp nhiều cột, ẩn cột, nhân bản dòng không kèm khoá.
-- ✅ **Thực thi SQL** — log mọi câu lệnh app gửi đi, hỗ trợ `DELIMITER` của MySQL, chạy câu lệnh tại con trỏ, chạy routine có tham số, mẫu tạo object.
-- ✅ **Công cụ trên cả database** — tìm text trong mọi bảng, sinh dữ liệu test, sửa hàng loạt bảng, dung lượng object.
-- ✅ **Export & dump** — HTML / Markdown / XML / JSON Lines và thêm biến thể SQL; nhiều tuỳ chọn dump hơn; import CSV thông minh hơn.
-- ✅ **Kết nối & quản trị** — thư mục connection, startup script, query timeout, ping giữ kết nối, ẩn database, chứng chỉ client SSL, sửa biến server, FLUSH, mật khẩu user, SQLite ATTACH.
+- **Lưới & sửa dữ liệu** — lọc nhanh từ một ô, đi theo và tra cứu khoá ngoại, editor ENUM/SET và ngày giờ, nạp/lưu BLOB từ file, sắp xếp nhiều cột, ẩn cột, nhân bản dòng không kèm khoá.
+- **Thực thi SQL** — log mọi câu lệnh app gửi đi, hỗ trợ `DELIMITER` của MySQL, chạy câu lệnh tại con trỏ, chạy routine có tham số, mẫu tạo object.
+- **Công cụ trên cả database** — tìm text trong mọi bảng, sinh dữ liệu test, sửa hàng loạt bảng, dung lượng object.
+- **Export & dump** — HTML / Markdown / XML / JSON Lines và thêm biến thể SQL; nhiều tuỳ chọn dump hơn; import CSV thông minh hơn.
+- **Kết nối & quản trị** — thư mục connection, startup script, query timeout, ping giữ kết nối, ẩn database, chứng chỉ client SSL, sửa biến server, FLUSH, mật khẩu user, SQLite ATTACH.
+- **Cập nhật trong app** — đã bật, bản phát hành được ký và đăng trên GitHub.
 
 ---
 

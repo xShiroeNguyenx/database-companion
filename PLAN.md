@@ -533,7 +533,7 @@ cấu hình, chưa chạy thật (máy dev là Windows) — CI sẽ là nơi ki�
 theme; test thật MySQL/PG cho sync/users/compare/cross-engine và cho plan viewer.
 
 
-## M6 — Bắt kịp HeidiSQL (2026-12, đang làm → v1.2.0)
+## M6 — Bắt kịp HeidiSQL (2026-12, phát hành v1.2.0 — 2026-12-24)
 
 Đối chiếu với source HeidiSQL (Delphi, GPL-2.0 — **chỉ làm lại theo hành vi, không port code** vì
 repo này là MIT/Apache): 160 action trong `main.dfm` + các form `tabletools`, `exportgrid`,

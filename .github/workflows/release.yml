@@ -12,6 +12,14 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Rust is pinned so a new stable release (and its new clippy lints) cannot
+# break CI or a release overnight. Bump it on purpose: install the same
+# version locally (`rustup toolchain install <ver> --component clippy`), run
+# `cargo +<ver> clippy --all-targets -- -D warnings`, fix, then change it here
+# and in the other workflow.
+env:
+  RUST_TOOLCHAIN: "1.100.0"
+
 jobs:
   release:
     name: ${{ matrix.label }}
@@ -38,6 +46,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The bundle has createUpdaterArtifacts on, so every build signs its
+      # updater artifacts and fails late (after a full compile) without the
+      # key. Fail first, naming only the secret, never printing its value.
+      - name: Check signing secrets
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Repository secret TAURI_SIGNING_PRIVATE_KEY is missing (see docs/UPDATES.md)."
+            exit 1
+          fi
+          if ! grep -q '"pubkey": *"[^"]' src-tauri/tauri.conf.json; then
+            echo "::error::plugins.updater.pubkey in src-tauri/tauri.conf.json is empty (see docs/UPDATES.md)."
+            exit 1
+          fi
+
       - name: Install Linux system dependencies
         if: matrix.os == 'ubuntu-22.04'
         run: |
@@ -57,8 +82,9 @@ jobs:
           node-version: 20
       - run: npm install --legacy-peer-deps
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:

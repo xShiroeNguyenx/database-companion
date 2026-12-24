@@ -6,7 +6,7 @@ Mọi thay đổi đáng chú ý của Database Companion được ghi lại ở
 
 ---
 
-## [Unreleased]
+## [1.2.0] — 2026-12-24
 
 Các tính năng lưới dữ liệu, sửa dữ liệu, làm việc với câu truy vấn, kết nối và quản trị server mà người dùng HeidiSQL dùng hằng ngày (roadmap M6, phần 1–5).
 
@@ -51,6 +51,7 @@ Các tính năng lưới dữ liệu, sửa dữ liệu, làm việc với câu 
 - Export CSV không còn giữ cả file trong bộ nhớ trước khi ghi, và đĩa đầy được báo thành lỗi thay vì báo export xong.
 - Editor của ô trong lưới không mở được: trang thiếu phần tử `#portal` mà glide-data-grid dùng để hiển thị editor (thư viện chỉ ghi lỗi ra console).
 - *User management* đưa mật khẩu của user mới vào ô SQL sửa được, từ đó lọt vào lịch sử truy vấn và SQL log; mật khẩu hay tên user có `'` cũng làm hỏng câu lệnh. Tra quyền và mẫu GRANT nay cũng escape tên user và host.
+- Lỗi cập nhật đổ cho "endpoint còn là placeholder" với mọi lỗi mạng và gọi chữ ký không khớp là "chưa cấu hình"; nay báo đúng là không tới được server, chưa có bản phát hành nào, hay bản cập nhật bị từ chối.
 
 ### Thay đổi
 - *Copy as CSV / TSV / JSON / SQL INSERT* chuyển vào submenu *Copy selection as*.
@@ -59,6 +60,7 @@ Các tính năng lưới dữ liệu, sửa dữ liệu, làm việc với câu 
 - Export SQL đặt tên bảng và cột trong dấu trích dẫn, và ghi boolean thành `1`/`0` trên MySQL/MariaDB và SQLite.
 - Dump mặc định tắt kiểm tra khoá ngoại (MySQL/MariaDB, SQLite), để các bảng nạp theo thứ tự nào cũng được.
 - Ping kiểm tra kết nối theo chu kỳ riêng của từng connection thay vì cố định 30 giây, và báo lỗi kèm nguyên nhân.
+- Bật cập nhật trong app: bản release được ký và app đọc `latest.json` của bản phát hành mới nhất trên GitHub. Workflow release dừng ngay và nêu tên secret còn thiếu khi chưa có khoá ký, thay vì fail sau cả lượt build.
 
 ---
 
@@ -146,6 +148,8 @@ Bản lõi ban đầu: một client database đa engine hoạt động được.
 
 ---
 
+[1.2.0]: #120--2026-12-24
+[1.1.0]: #110--2026-08-30
 [1.0.0]: #100--2026-07-12
 [0.9.0]: #090--2026-06-21
 [0.8.0]: #080--2026-06-11
