@@ -8,6 +8,14 @@ on:
     branches: [main, master]
   pull_request:
 
+# Rust is pinned so a new stable release (and its new clippy lints) cannot
+# break CI or a release overnight. Bump it on purpose: install the same
+# version locally (`rustup toolchain install <ver> --component clippy`), run
+# `cargo +<ver> clippy --all-targets -- -D warnings`, fix, then change it here
+# and in the other workflow.
+env:
+  RUST_TOOLCHAIN: "1.100.0"
+
 jobs:
   build-test:
     name: ${{ matrix.os }}
@@ -47,8 +55,9 @@ jobs:
       - name: Build frontend
         run: npm run build
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
