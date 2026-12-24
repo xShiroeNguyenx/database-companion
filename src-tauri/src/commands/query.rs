@@ -1,6 +1,8 @@
 use tauri::State;
 
 use crate::core::query::{ExecOpts, Page, QueryInput, QueryResult};
+use crate::core::session::CancelTarget;
+use crate::core::value::full_values_scope;
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -12,7 +14,9 @@ pub async fn execute_query(
     opts: Option<ExecOpts>,
 ) -> Result<QueryResult, AppError> {
     let conn = state.connection(&profile_id)?;
-    let opts = opts.unwrap_or_default();
+    let mut opts = opts.unwrap_or_default();
+    let query_id = opts.query_id.clone();
+    opts.token = query_id.as_deref().map(|id| state.sessions.start_query(id));
 
     let history_text = match &input {
         QueryInput::Sql { text } => Some(text.clone()),
@@ -27,7 +31,11 @@ pub async fn execute_query(
 
     let profile_name =
         state.profiles.get(&profile_id).map(|p| p.name).unwrap_or_default();
-    let result = conn.execute(input, opts, &state.sessions).await;
+    let full = opts.full_values;
+    let result = full_values_scope(full, conn.execute(input, opts, &state.sessions)).await;
+    if let Some(id) = &query_id {
+        state.sessions.end_query(id);
+    }
 
     if let Some(query_text) = history_text {
         match &result {
@@ -62,6 +70,21 @@ pub async fn execute_query(
         }
     }
     result
+}
+
+/// Stop a query started with `opts.query_id`. `false` = it had already ended.
+#[tauri::command]
+pub async fn cancel_query(
+    state: State<'_, AppState>,
+    profile_id: String,
+    query_id: String,
+) -> Result<bool, AppError> {
+    let Some(token) = state.sessions.running_query(&query_id) else { return Ok(false) };
+    token.cancel();
+    if let Some(CancelTarget::Backend(id)) = token.target() {
+        state.connection(&profile_id)?.cancel_backend(id).await?;
+    }
+    Ok(true)
 }
 
 #[tauri::command]

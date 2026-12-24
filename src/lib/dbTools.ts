@@ -2,8 +2,9 @@
 // edits. Pure SQL builders and parsers — the UI runs and previews them.
 
 import type { ColumnInfo, Engine, NamespacePath } from "../types/db";
+import { isGenerated, isKeyLike } from "./cellEditing";
 import { escapeLike } from "./quickFilter";
-import { qualifiedName, quoteIdent, stringLiteral } from "./sqlLiteral";
+import { isNumericType, qualifiedName, quoteIdent, stringLiteral } from "./sqlLiteral";
 
 const isMysql = (e: Engine) => e === "mysql" || e === "mariadb";
 
@@ -253,4 +254,102 @@ export function bulkTableStatements(
       return { statements: tables.map((t) => `ALTER TABLE ${name(t)} ${clause} ${op.charset}${coll}`) };
     }
   }
+}
+
+// ---- Maintenance ------------------------------------------------------------------------
+
+export interface MaintenanceOp {
+  label: string;
+  sql: string;
+  /** Works on the whole database, whichever table it was started from. */
+  wholeDatabase?: boolean;
+}
+
+export function maintenanceOps(engine: Engine, ns: NamespacePath, table: string): MaintenanceOp[] {
+  const t = qualifiedName(engine, ns, table);
+  if (isMysql(engine)) {
+    return ["ANALYZE", "OPTIMIZE", "CHECK", "REPAIR"].map((op) => ({ label: op, sql: `${op} TABLE ${t}` }));
+  }
+  if (engine === "postgres") {
+    return [
+      { label: "VACUUM", sql: `VACUUM ${t}` },
+      { label: "VACUUM ANALYZE", sql: `VACUUM ANALYZE ${t}` },
+      { label: "ANALYZE", sql: `ANALYZE ${t}` },
+      { label: "REINDEX", sql: `REINDEX TABLE ${t}` },
+    ];
+  }
+  if (engine === "sqlite") {
+    return [
+      { label: "ANALYZE", sql: `ANALYZE ${t}` },
+      { label: "REINDEX", sql: `REINDEX ${t}` },
+      {
+        label: "VACUUM (database)",
+        sql: `VACUUM${ns.database ? ` ${quoteIdent(engine, ns.database)}` : ""}`,
+        wholeDatabase: true,
+      },
+    ];
+  }
+  return [];
+}
+
+/**
+ * What a maintenance statement reported. MySQL answers with rows of
+ * (table, op, message type, message) and calls it a success even when a row
+ * says "Error", so the rows decide.
+ */
+export function maintenanceOutcome(rows: (string | null)[][]): { ok: boolean; text: string } {
+  const lines = rows.filter((r) => r.length >= 4).map((r) => ({ type: (r[2] ?? "").toLowerCase(), text: r[3] ?? "" }));
+  if (lines.length === 0) return { ok: true, text: "OK" };
+  return {
+    ok: !lines.some((l) => l.type === "error"),
+    text: lines.map((l) => (l.type === "status" ? l.text : `${l.type}: ${l.text}`)).join(" · "),
+  };
+}
+
+// ---- Statement templates -------------------------------------------------------------------
+
+export type StatementKind = "SELECT" | "INSERT" | "UPDATE" | "DELETE";
+
+/**
+ * A statement for the table to fill in. Without a primary key the WHERE of
+ * UPDATE and DELETE is left unfinished, so running it as it is fails instead
+ * of changing every row.
+ */
+export function statementTemplate(
+  engine: Engine,
+  ns: NamespacePath,
+  table: string,
+  columns: ColumnInfo[],
+  kind: StatementKind,
+): string {
+  const t = qualifiedName(engine, ns, table);
+  const q = (c: ColumnInfo) => quoteIdent(engine, c.name);
+  const sample = (c: ColumnInfo) => (isNumericType(c.data_type) ? "0" : c.nullable && !c.is_pk ? "NULL" : "''");
+  const writable = columns.filter((c) => !isGenerated(c));
+  const pk = columns.filter((c) => c.is_pk);
+  const where = pk.length
+    ? `WHERE ${pk.map((c) => `${q(c)} = ${sample(c)}`).join(" AND ")}`
+    : "WHERE /* condition */";
+  switch (kind) {
+    case "SELECT":
+      return `SELECT ${columns.map(q).join(", ")}\nFROM ${t}\nLIMIT 100;`;
+    case "INSERT": {
+      const cols = writable.filter((c) => !isKeyLike(c) || (c.is_pk && !isAutoKey(engine, c, pk)));
+      const use = cols.length ? cols : writable;
+      return `INSERT INTO ${t}\n  (${use.map(q).join(", ")})\nVALUES\n  (${use.map(sample).join(", ")});`;
+    }
+    case "UPDATE": {
+      const cols = writable.filter((c) => !c.is_pk);
+      const set = (cols.length ? cols : writable).map((c) => `${q(c)} = ${sample(c)}`).join(",\n  ");
+      return `UPDATE ${t}\nSET\n  ${set}\n${where};`;
+    }
+    case "DELETE":
+      return `DELETE FROM ${t}\n${where};`;
+  }
+}
+
+/** Does the database number this key itself? */
+function isAutoKey(engine: Engine, c: ColumnInfo, pk: ColumnInfo[]): boolean {
+  if (/auto_increment|identity/i.test(c.extra ?? "") || /^nextval\(/i.test(c.default ?? "")) return true;
+  return engine === "sqlite" && pk.length === 1 && /^integer$/i.test(c.data_type);
 }

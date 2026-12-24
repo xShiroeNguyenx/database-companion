@@ -33,6 +33,10 @@ pub enum AppError {
     #[error("credential store: {0}")]
     Keyring(String),
 
+    /// Stopped by the user, not a failure.
+    #[error("query stopped")]
+    Cancelled,
+
     #[error("operation not supported by this engine: {0}")]
     Unsupported(String),
 }
@@ -48,6 +52,7 @@ impl AppError {
             AppError::NotConnected(_) => "not_connected",
             AppError::SessionNotFound => "session_not_found",
             AppError::Keyring(_) => "keyring",
+            AppError::Cancelled => "cancelled",
             AppError::Unsupported(_) => "unsupported",
         }
     }

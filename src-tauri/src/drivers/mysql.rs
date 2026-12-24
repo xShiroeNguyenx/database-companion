@@ -4,16 +4,20 @@ use sqlx::{Column, MySql, MySqlPool, Row, TypeInfo, ValueRef};
 
 use crate::core::driver::{Capabilities, Connection, ScriptOutcome};
 use crate::core::query::{
+    OnDuplicate,
     AppliedChanges, ColumnInfo, DdlPlan, Entity, EntityMeta, EntityPath, ExecOpts, FkInfo,
-    IndexInfo, Namespace, NamespacePath, QueryInput, QueryResult, RowChange, TableDef,
+    IndexInfo, Namespace, NamespacePath, ProgramSession, QueryInput, QueryResult, RowChange, TableDef,
 };
 use crate::core::session::SessionRegistry;
 use crate::core::value::DbValue;
 use crate::error::AppError;
 
+use super::ddl_gen::{mysql_alter, mysql_create};
+use super::ddl_parse::parse_create_table;
 use super::sql_common::{
+    on_duplicate_sql,
     bulk_rows_per_statement, multi_insert_sql,
-    build_row_change_sql, build_select_cell, complete_bytes, create_table_sql, parse_enum_values,
+    build_row_change_sql, build_select_cell, complete_bytes, parse_enum_values,
     Dialect,
     MAX_CELL_BYTES,
 };
@@ -21,6 +25,8 @@ use super::sql_exec::{apply_session_setup, preflight_session_setup, fetch_all_st
 
 pub struct MysqlDriver {
     pool: MySqlPool,
+    /// For the extra connection that stops a query (see `cancel_backend`).
+    opts: MySqlConnectOptions,
 }
 
 pub struct MysqlConfig {
@@ -43,16 +49,24 @@ impl MysqlDriver {
     pub async fn connect(cfg: MysqlConfig) -> Result<Self, AppError> {
         use sqlx::mysql::MySqlSslMode;
         let mut opts = MySqlConnectOptions::new()
+            // sqlx would change the server's SQL mode: `||` would no longer
+            // mean OR, and routines created here would keep that for good.
+            .pipes_as_concat(false)
+            .no_engine_substitution(false)
             .host(&cfg.host)
             .port(cfg.port)
             .username(&cfg.user)
-            .password(&cfg.password)
             .ssl_mode(match cfg.ssl_mode.as_str() {
                 "disabled" => MySqlSslMode::Disabled,
                 "required" => MySqlSslMode::Required,
                 "verify_ca" => MySqlSslMode::VerifyCa,
                 _ => MySqlSslMode::Preferred,
             });
+        // An empty password must be left out: sent as one, the server refuses
+        // an account that has none.
+        if !cfg.password.is_empty() {
+            opts = opts.password(&cfg.password);
+        }
         if !cfg.ssl_ca_path.is_empty() {
             opts = opts.ssl_ca(&cfg.ssl_ca_path);
         }
@@ -78,10 +92,10 @@ impl MysqlDriver {
                     Box::pin(async move { apply_session_setup::<sqlx::MySql>(conn, &setup).await })
                 }
             })
-            .connect_with(opts)
+            .connect_with(opts.clone())
             .await
             .map_err(|e| AppError::Driver(e.to_string()))?;
-        Ok(Self { pool })
+        Ok(Self { pool, opts })
     }
 
     fn q(ident: &str) -> String {
@@ -102,6 +116,15 @@ impl MysqlDriver {
             .filter(|db| !db.is_empty())
             .map(|db| format!("USE {}", Self::q(db)))
     }
+}
+
+/// sqlx reports text columns with a `_bin` collation (every MariaDB JSON
+/// column, for one) under the same names as real binary ones and does not
+/// expose the charset that tells them apart. So go by content: valid UTF-8
+/// without control characters is text.
+fn readable_text(b: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(b).ok()?;
+    s.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).then(|| s.to_string())
 }
 
 fn decode_row(row: &MySqlRow) -> Result<Vec<DbValue>, AppError> {
@@ -147,8 +170,14 @@ fn decode_row(row: &MySqlRow) -> Result<Vec<DbValue>, AppError> {
             "JSON" => row.try_get::<serde_json::Value, _>(i).map(DbValue::Json).ok(),
             "CHAR" | "VARCHAR" | "TEXT" | "TINYTEXT" | "MEDIUMTEXT" | "LONGTEXT" | "ENUM"
             | "SET" => row.try_get::<String, _>(i).map(DbValue::text).ok(),
-            "BINARY" | "VARBINARY" | "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB"
-            | "GEOMETRY" => row.try_get::<Vec<u8>, _>(i).map(|b| DbValue::bytes(&b)).ok(),
+            "BINARY" | "VARBINARY" | "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" => row
+                .try_get_unchecked::<Vec<u8>, _>(i)
+                .map(|b| match readable_text(&b) {
+                    Some(s) => DbValue::text(s),
+                    None => DbValue::bytes(&b),
+                })
+                .ok(),
+            "GEOMETRY" => row.try_get::<Vec<u8>, _>(i).map(|b| DbValue::bytes(&b)).ok(),
             _ => None,
         };
         let v = v
@@ -184,6 +213,9 @@ fn decode_cell_full(row: &MySqlRow) -> Result<DbValue, AppError> {
         return Ok(DbValue::Text(s));
     }
     if let Ok(b) = row.try_get::<Vec<u8>, _>(0) {
+        if let Some(s) = readable_text(&b).filter(|s| s.len() <= MAX_CELL_BYTES) {
+            return Ok(DbValue::Text(s));
+        }
         if b.len() > MAX_CELL_BYTES {
             return Err(AppError::Query("value larger than 50MB — export it instead".into()));
         }
@@ -354,7 +386,8 @@ impl Connection for MysqlDriver {
         for r in &idx {
             let name: String = r.get(0);
             let non_unique: i64 = r.get::<i32, _>(1) as i64;
-            let col: String = r.get(2);
+            // NULL for an expression key part.
+            let Some(col) = r.try_get::<Option<String>, _>(2).ok().flatten() else { continue };
             match indexes.last_mut() {
                 Some(last) if last.name == name => last.columns.push(col),
                 _ => indexes.push(IndexInfo { name, columns: vec![col], unique: non_unique == 0 }),
@@ -395,6 +428,14 @@ impl Connection for MysqlDriver {
         }
 
         Ok(EntityMeta { columns, indexes, foreign_keys, info: None })
+    }
+
+    async fn table_def(&self, entity: &EntityPath) -> Result<TableDef, AppError> {
+        let sql = self.object_definition(entity, "table").await?;
+        let mut def = parse_create_table(&sql, Dialect::Mysql)
+            .ok_or_else(|| AppError::Query(format!("cannot read the definition of '{}'", entity.name)))?;
+        def.name = entity.name.clone();
+        Ok(def)
     }
 
     async fn execute(
@@ -483,6 +524,18 @@ impl Connection for MysqlDriver {
         Ok(())
     }
 
+    async fn cancel_backend(&self, id: i64) -> Result<(), AppError> {
+        use sqlx::{ConnectOptions, Connection as _, Executor};
+        let mut conn = self.opts.connect().await?;
+        let res = conn.execute(format!("KILL QUERY {id}").as_str()).await;
+        let _ = conn.close().await;
+        match res {
+            // 1094: it finished in the meantime.
+            Err(sqlx::Error::Database(e)) if e.message().contains("Unknown thread id") => Ok(()),
+            r => r.map(|_| ()).map_err(AppError::from),
+        }
+    }
+
     async fn server_info(&self) -> Result<QueryResult, AppError> {
         fetch_all_static(&self.pool, "SHOW VARIABLES", decode_row, affected).await
     }
@@ -524,9 +577,11 @@ impl Connection for MysqlDriver {
         let row = sqlx::query(&format!("SHOW CREATE {keyword} {qualified}"))
             .fetch_one(&self.pool)
             .await?;
-        row.try_get::<String, _>(col)
-            .or_else(|_| row.try_get::<String, _>(1))
-            .map_err(|e| AppError::Query(e.to_string()))
+        // NULL: the account may know that the object exists, but not its text.
+        row.try_get::<Option<String>, _>(col)
+            .or_else(|_| row.try_get::<Option<String>, _>(1))
+            .map_err(|e| AppError::Query(e.to_string()))?
+            .ok_or_else(|| AppError::Query(format!("this account may not see the definition of '{}'", entity.name)))
     }
 
     async fn table_info(&self, entity: &EntityPath) -> Result<serde_json::Value, AppError> {
@@ -579,13 +634,7 @@ impl Connection for MysqlDriver {
 
     async fn generate_ddl(&self, plan: &DdlPlan) -> Result<Vec<String>, AppError> {
         match plan {
-            DdlPlan::Create { namespace, table } => {
-                let name = match &namespace.database {
-                    Some(db) => format!("{}.{}", Self::q(db), Self::q(&table.name)),
-                    None => Self::q(&table.name),
-                };
-                Ok(create_table_sql(Dialect::Mysql, &name, table))
-            }
+            DdlPlan::Create { namespace, table } => mysql_create(namespace, table),
             DdlPlan::Drop { namespace, name } => {
                 let qn = match &namespace.database {
                     Some(db) => format!("{}.{}", Self::q(db), Self::q(name)),
@@ -593,8 +642,49 @@ impl Connection for MysqlDriver {
                 };
                 Ok(vec![format!("DROP TABLE {qn}")])
             }
-            DdlPlan::Alter { namespace, from, to } => Ok(mysql_alter(namespace, from, to)),
+            DdlPlan::Alter { namespace, from, to } => mysql_alter(namespace, from, to),
         }
+    }
+
+    async fn save_object(
+        &self,
+        namespace: &NamespacePath,
+        session: ProgramSession,
+        statements: Vec<String>,
+        restore: Option<String>,
+    ) -> Result<(), AppError> {
+        use sqlx::Executor;
+        // Taken out of the pool for good, so the settings end with it.
+        let mut conn = self.pool.acquire().await?.detach();
+        let value = |v: Option<String>, global: &str| match v {
+            Some(s) => Dialect::Mysql.string_literal(&s),
+            None => global.to_string(),
+        };
+        let mut setup = vec![
+            format!("SET SESSION sql_mode = {}", value(session.sql_mode, "@@GLOBAL.sql_mode")),
+            format!("SET SESSION time_zone = {}", value(session.time_zone, "@@GLOBAL.time_zone")),
+        ];
+        if let Some(db) = &namespace.database {
+            setup.push(format!("USE {}", Self::q(db)));
+        }
+        for s in &setup {
+            conn.execute(s.as_str()).await?;
+        }
+        for (i, s) in statements.iter().enumerate() {
+            let Err(e) = conn.execute(s.as_str()).await else { continue };
+            return Err(match (&restore, i) {
+                (_, 0) => e.into(),
+                (None, _) => AppError::Query(format!("the new version was created, but the old one is still there: {e}")),
+                (Some(old), _) => match conn.execute(old.as_str()).await {
+                    Ok(_) => AppError::Query(format!("{e}\nNothing was changed: the old version was put back.")),
+                    Err(e2) => AppError::Query(format!(
+                        "{e}\nThe old version was dropped and could NOT be put back ({e2}). Its definition:\n\n{old}"
+                    )),
+                },
+            });
+        }
+        let _ = sqlx::Connection::close(conn).await;
+        Ok(())
     }
 
     async fn apply_ddl(&self, statements: Vec<String>) -> Result<(), AppError> {
@@ -602,8 +692,18 @@ impl Connection for MysqlDriver {
         // the prepared statement protocol (MySQL error 1295).
         use sqlx::Executor;
         let mut conn = self.pool.acquire().await?;
-        for stmt in &statements {
-            (&mut *conn).execute(stmt.as_str()).await?;
+        for (i, stmt) in statements.iter().enumerate() {
+            if let Err(e) = (&mut *conn).execute(stmt.as_str()).await {
+                // MySQL has no transactional DDL: say what is already done.
+                return Err(match i {
+                    0 => e.into(),
+                    _ => AppError::Query(format!(
+                        "statement {} of {} failed; the {i} before it already took effect: {e}",
+                        i + 1,
+                        statements.len()
+                    )),
+                });
+            }
         }
         Ok(())
     }
@@ -622,13 +722,15 @@ impl Connection for MysqlDriver {
         entity: &EntityPath,
         columns: &[String],
         rows: Vec<Vec<Option<String>>>,
+        on_dup: &OnDuplicate,
     ) -> Result<u64, AppError> {
+        let tail = on_duplicate_sql(Dialect::Mysql, columns, on_dup)?;
         let table = Self::qualified(entity);
         let per = bulk_rows_per_statement(columns.len(), 65_535);
         let mut tx = self.pool.begin().await?;
         let mut total = 0u64;
         for chunk in rows.chunks(per) {
-            let sql = multi_insert_sql(Dialect::Mysql, &table, columns, chunk.len());
+            let sql = multi_insert_sql(Dialect::Mysql, &table, columns, chunk.len()) + &tail;
             let mut q = sqlx::query(&sql);
             for row in chunk {
                 for i in 0..columns.len() {
@@ -638,7 +740,7 @@ impl Connection for MysqlDriver {
             total += q.execute(&mut *tx).await?.rows_affected();
         }
         tx.commit().await?;
-        Ok(total)
+        Ok(if *on_dup == OnDuplicate::Fail { total } else { rows.len() as u64 })
     }
 
     async fn close(&self) {
@@ -646,142 +748,14 @@ impl Connection for MysqlDriver {
     }
 }
 
-fn mysql_alter(ns: &NamespacePath, from: &TableDef, to: &TableDef) -> Vec<String> {
-    let q = |s: &str| Dialect::Mysql.quote_ident(s);
-    let qualify = |name: &str| match &ns.database {
-        Some(db) => format!("{}.{}", q(db), q(name)),
-        None => q(name),
-    };
-    let mut stmts = Vec::new();
-    let table_now = qualify(&from.name);
+#[cfg(test)]
+mod tests {
+    use super::readable_text;
 
-    let col_clause = |c: &crate::core::query::ColumnDef| {
-        let mut s = format!("{} {}", q(&c.name), c.data_type);
-        if !c.nullable {
-            s.push_str(" NOT NULL");
-        }
-        if let Some(d) = &c.default {
-            if !d.is_empty() {
-                s.push_str(&format!(" DEFAULT {d}"));
-            }
-        }
-        if c.auto_increment {
-            s.push_str(" AUTO_INCREMENT");
-        }
-        s
-    };
-
-    let from_cols: std::collections::HashMap<&str, _> =
-        from.columns.iter().map(|c| (c.name.as_str(), c)).collect();
-    let to_origs: std::collections::HashSet<&str> = to
-        .columns
-        .iter()
-        .map(|c| c.original_name.as_deref().unwrap_or(c.name.as_str()))
-        .collect();
-
-    for old in &from.columns {
-        if !to_origs.contains(old.name.as_str()) {
-            stmts.push(format!("ALTER TABLE {table_now} DROP COLUMN {}", q(&old.name)));
-        }
+    #[test]
+    fn text_in_a_binary_looking_column_is_text() {
+        assert_eq!(readable_text("{\"a\": \"việt\"}\n".as_bytes()).as_deref(), Some("{\"a\": \"việt\"}\n"));
+        assert_eq!(readable_text(b"\x89PNG\r\n"), None);
+        assert_eq!(readable_text(b"a\0b"), None);
     }
-    for c in &to.columns {
-        match c.original_name.as_deref() {
-            None => stmts.push(format!("ALTER TABLE {table_now} ADD COLUMN {}", col_clause(c))),
-            Some(orig) => {
-                if let Some(old) = from_cols.get(orig) {
-                    let changed = old.data_type != c.data_type
-                        || old.nullable != c.nullable
-                        || old.default != c.default
-                        || old.auto_increment != c.auto_increment;
-                    if orig != c.name {
-                        stmts.push(format!(
-                            "ALTER TABLE {table_now} CHANGE {} {}",
-                            q(orig),
-                            col_clause(c)
-                        ));
-                    } else if changed {
-                        stmts.push(format!("ALTER TABLE {table_now} MODIFY {}", col_clause(c)));
-                    }
-                }
-            }
-        }
-    }
-
-    // PK diff.
-    let from_pk: Vec<&str> = from.columns.iter().filter(|c| c.is_pk).map(|c| c.name.as_str()).collect();
-    let to_pk: Vec<&str> = to.columns.iter().filter(|c| c.is_pk).map(|c| c.name.as_str()).collect();
-    if from_pk != to_pk {
-        if !from_pk.is_empty() {
-            stmts.push(format!("ALTER TABLE {table_now} DROP PRIMARY KEY"));
-        }
-        if !to_pk.is_empty() {
-            stmts.push(format!(
-                "ALTER TABLE {table_now} ADD PRIMARY KEY ({})",
-                to_pk.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ")
-            ));
-        }
-    }
-
-    // Index diff.
-    let from_ix: std::collections::HashMap<&str, _> =
-        from.indexes.iter().map(|i| (i.name.as_str(), i)).collect();
-    let to_ix: std::collections::HashMap<&str, _> =
-        to.indexes.iter().map(|i| (i.name.as_str(), i)).collect();
-    for name in from_ix.keys() {
-        if !to_ix.contains_key(name) {
-            stmts.push(format!("ALTER TABLE {table_now} DROP INDEX {}", q(name)));
-        }
-    }
-    for ix in &to.indexes {
-        let changed = from_ix
-            .get(ix.name.as_str())
-            .map(|old| old.columns != ix.columns || old.unique != ix.unique)
-            .unwrap_or(true);
-        if changed {
-            if from_ix.contains_key(ix.name.as_str()) {
-                stmts.push(format!("ALTER TABLE {table_now} DROP INDEX {}", q(&ix.name)));
-            }
-            stmts.push(format!(
-                "ALTER TABLE {table_now} ADD {}INDEX {} ({})",
-                if ix.unique { "UNIQUE " } else { "" },
-                q(&ix.name),
-                ix.columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ")
-            ));
-        }
-    }
-
-    // FK diff.
-    let from_fk: std::collections::HashMap<&str, _> =
-        from.foreign_keys.iter().map(|f| (f.name.as_str(), f)).collect();
-    let to_fk: std::collections::HashMap<&str, _> =
-        to.foreign_keys.iter().map(|f| (f.name.as_str(), f)).collect();
-    for name in from_fk.keys() {
-        if !to_fk.contains_key(name) {
-            stmts.push(format!("ALTER TABLE {table_now} DROP FOREIGN KEY {}", q(name)));
-        }
-    }
-    for fk in &to.foreign_keys {
-        if !from_fk.contains_key(fk.name.as_str()) {
-            let mut s = format!(
-                "ALTER TABLE {table_now} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
-                q(&fk.name),
-                fk.columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", "),
-                q(&fk.ref_table),
-                fk.ref_columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ")
-            );
-            if let Some(od) = &fk.on_delete {
-                s.push_str(&format!(" ON DELETE {od}"));
-            }
-            if let Some(ou) = &fk.on_update {
-                s.push_str(&format!(" ON UPDATE {ou}"));
-            }
-            stmts.push(s);
-        }
-    }
-
-    // Table rename last so all prior statements target the original name.
-    if from.name != to.name {
-        stmts.push(format!("RENAME TABLE {table_now} TO {}", qualify(&to.name)));
-    }
-    stmts
 }

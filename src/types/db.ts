@@ -113,6 +113,10 @@ export type QueryInput =
 export interface ExecOpts {
   namespace?: NamespacePath | null;
   batch_size?: number;
+  /** Lets `cancelQuery` stop this query. */
+  query_id?: string;
+  /** Long texts and binaries come whole instead of as previews. */
+  full_values?: boolean;
 }
 
 export interface ColumnMeta {
@@ -162,13 +166,35 @@ export interface ColumnDef {
   nullable: boolean;
   default?: string | null;
   is_pk: boolean;
+  /** AUTO_INCREMENT, AUTOINCREMENT, or a PostgreSQL identity column. */
   auto_increment: boolean;
+  comment?: string | null;
+  /** MySQL: only set when the column has a charset but no explicit collation. */
+  charset?: string | null;
+  collation?: string | null;
+  /** MySQL `ON UPDATE CURRENT_TIMESTAMP`: the expression. */
+  on_update?: string | null;
+  /** Expression of a generated column. */
+  generated?: string | null;
+  /** STORED rather than VIRTUAL. */
+  generated_stored?: boolean;
+  /** Attributes without a field of their own, written back verbatim. */
+  extra?: string | null;
 }
 
 export interface IndexDef {
   name: string;
   columns: string[];
   unique: boolean;
+  /** MySQL FULLTEXT / SPATIAL; PostgreSQL access method of a new index. */
+  kind?: string | null;
+  /** MySQL prefix lengths by column. */
+  prefix?: Record<string, number>;
+  /** Backed by a UNIQUE constraint (PostgreSQL, SQLite). */
+  constraint?: boolean;
+  /** Set for an index a column list cannot describe: keep or drop it, never edit it. */
+  definition?: string | null;
+  extra?: string | null;
 }
 
 export interface FkDef {
@@ -178,6 +204,28 @@ export interface FkDef {
   ref_columns: string[];
   on_delete?: string | null;
   on_update?: string | null;
+  /** Database/schema of `ref_table` when it is not the table's own. */
+  ref_schema?: string | null;
+  extra?: string | null;
+}
+
+export interface CheckDef {
+  /** Empty = let the engine name it. */
+  name: string;
+  expr: string;
+  extra?: string | null;
+}
+
+export interface TableOptions {
+  engine?: string | null;
+  charset?: string | null;
+  collation?: string | null;
+  comment?: string | null;
+  auto_increment?: number | null;
+  /** ROW_FORMAT=…, WITHOUT ROWID, STRICT… */
+  extra?: string | null;
+  /** `PARTITION BY …` clause. */
+  partition?: string | null;
 }
 
 export interface TableDef {
@@ -185,6 +233,14 @@ export interface TableDef {
   columns: ColumnDef[];
   indexes: IndexDef[];
   foreign_keys: FkDef[];
+  checks: CheckDef[];
+  pk_name?: string | null;
+  /** Primary key columns in key order. */
+  pk_columns: string[];
+  options: TableOptions;
+  triggers: string[];
+  /** Parts of the table this model cannot hold. */
+  warnings: string[];
 }
 
 export type DdlPlan =
@@ -358,6 +414,10 @@ export interface AppErrorPayload {
   kind: string;
   message: string;
 }
+
+/** The user stopped the query themselves: a state to report, not a failure. */
+export const isCancelled = (e: unknown): boolean =>
+  !!e && typeof e === "object" && (e as AppErrorPayload).kind === "cancelled";
 
 export function errorMessage(e: unknown): string {
   if (e && typeof e === "object" && "message" in e) {

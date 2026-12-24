@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { ipc } from "../../lib/ipc";
+import { comboOf, keysOf, type ShortcutId } from "../../lib/shortcuts";
 import { pingDue, pingIntervalMs } from "../../lib/connAdmin";
 import { DEFAULT_DUMP } from "../../lib/transferOptions";
 import { useConnections } from "../../stores/connections";
@@ -150,6 +151,8 @@ function TabContent({ tab }: { tab: Tab }) {
 
 function Welcome() {
   const openDialog = useConnections((s) => s.openDialog);
+  const newKeys = useSettings((s) => keysOf(s.shortcuts, "newQuery"));
+  const paletteKeys = useSettings((s) => keysOf(s.shortcuts, "palette"));
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2 text-zinc-500">
       <div className="text-3xl">🗄️</div>
@@ -169,13 +172,15 @@ function Welcome() {
         <button
           className="rounded bg-zinc-800 px-4 py-1.5 text-xs text-zinc-200 hover:bg-zinc-700"
           onClick={() => openQueryTab()}
-          title="Ctrl+T"
+          title={newKeys}
         >
           ⌨ New query
         </button>
       </div>
       <p className="mt-1 text-[11px] text-zinc-600">
-        Ctrl+T new query · Ctrl+K command palette
+        {[newKeys && `${newKeys} new query`, paletteKeys && `${paletteKeys} command palette`]
+          .filter(Boolean)
+          .join(" · ")}
       </p>
     </div>
   );
@@ -185,7 +190,7 @@ export function AppShell() {
   const refresh = useConnections((s) => s.refresh);
   const editing = useConnections((s) => s.editing);
   const dialogOpen = useConnections((s) => s.dialogOpen);
-  const { tabs, activeId, close } = useTabs();
+  const { tabs, activeId } = useTabs();
   const theme = useSettings((s) => s.theme);
   const schedulesOpen = useSchedules((s) => s.dialogOpen);
   const setSchedulesOpen = useSchedules((s) => s.setDialogOpen);
@@ -203,27 +208,39 @@ export function AppShell() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  // Ctrl+W closes the active tab; Ctrl+T opens a query tab on the active
-  // tab's connection (or the first connected profile).
+  // App-wide shortcuts, read at press time so changed keys work at once.
+  // Capturing lets them win over the editor's own bindings.
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.ctrlKey && (e.key === "k" || e.key === "K")) {
-        e.preventDefault();
-        setShowPalette((v) => !v);
-      }
-      if (e.ctrlKey && e.key === "w") {
-        e.preventDefault();
-        const active = useTabs.getState().activeId;
+    const actions: Partial<Record<ShortcutId, () => void>> = {
+      palette: () => setShowPalette((v) => !v),
+      closeTab: () => {
+        const { activeId: active, close } = useTabs.getState();
         if (active && active !== "welcome") close(active);
-      }
-      if (e.ctrlKey && e.key === "t") {
+      },
+      newQuery: () => openQueryTab(),
+      nextTab: () => useTabs.getState().step(1),
+      prevTab: () => useTabs.getState().step(-1),
+      sqlLog: () => {
+        const log = useSqlLog.getState();
+        log.setOpen(!log.open);
+      },
+    };
+    const handler = (e: KeyboardEvent) => {
+      const combo = comboOf(e);
+      // The settings page records key presses itself.
+      if (!combo || (e.target as HTMLElement | null)?.closest?.("[data-records-keys]")) return;
+      const custom = useSettings.getState().shortcuts;
+      for (const [id, run] of Object.entries(actions)) {
+        if (keysOf(custom, id as ShortcutId) !== combo) continue;
         e.preventDefault();
-        openQueryTab();
+        e.stopPropagation();
+        run();
+        return;
       }
     };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [close]);
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, []);
 
   // Scheduled backups: every minute, run any due dump whose connection is live.
   // Dumps run only while the app is open (documented in the dialog).

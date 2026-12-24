@@ -7,7 +7,10 @@ import { useSettings } from "../../stores/settings";
 import type { Engine } from "../../types/db";
 import { errorMessage } from "../../types/db";
 import type { Tab } from "../../stores/tabs";
+import { textPlan, type FormKind } from "../../lib/objectForm";
+import { useTree } from "../../stores/tree";
 import { btn, btnDanger, ErrorBanner, Modal, Spinner } from "../ui";
+import { ObjectFormEditor } from "./ObjectFormEditor";
 
 function dialectOf(engine: Engine) {
   switch (engine) {
@@ -23,27 +26,18 @@ function dialectOf(engine: Engine) {
   }
 }
 
-function quote(engine: Engine, ident: string): string {
-  return engine === "mysql" || engine === "mariadb"
-    ? `\`${ident.replace(/`/g, "``")}\``
-    : `"${ident.replace(/"/g, '""')}"`;
-}
-
-/** db.name / schema.name / name depending on engine. */
-function qualified(engine: Engine, tab: Tab): string {
-  const entity = tab.payload.entity!;
-  const q = (s: string) => quote(engine, s);
-  if ((engine === "mysql" || engine === "mariadb") && entity.namespace.database) {
-    return `${q(entity.namespace.database)}.${q(entity.name)}`;
-  }
-  if (engine === "postgres" && entity.namespace.schema) {
-    return `${q(entity.namespace.schema)}.${q(entity.name)}`;
-  }
-  return q(entity.name);
-}
-
-/** Read-only DDL viewer; views can be edited and re-applied (DROP + CREATE). */
+/** Definition of any object. MySQL/MariaDB programs and views open as a form. */
 export function DefinitionTab({ tab }: { tab: Tab }) {
+  const engine = useConnections((s) => s.profiles.find((p) => p.id === tab.profileId)?.engine);
+  const kind = tab.payload.objectKind ?? "table";
+  if ((engine === "mysql" || engine === "mariadb") && kind !== "table" && tab.payload.entity) {
+    return <ObjectFormEditor tab={tab} kind={kind as FormKind} />;
+  }
+  return <TextDefinition tab={tab} />;
+}
+
+/** The definition as text; everything but tables can be edited and applied. */
+function TextDefinition({ tab }: { tab: Tab }) {
   const profile = useConnections((s) => s.profiles.find((p) => p.id === tab.profileId));
   const fontSize = useSettings((s) => s.editorFontSize);
   const theme = useSettings((s) => s.theme);
@@ -55,7 +49,9 @@ export function DefinitionTab({ tab }: { tab: Tab }) {
 
   const entity = tab.payload.entity;
   const kind = tab.payload.objectKind ?? "table";
-  const editable = profile != null && kind === "view";
+  const editable = profile != null && kind !== "table";
+  // CREATE OR REPLACE VIEW can only add columns at the end.
+  const [recreate, setRecreate] = useState(false);
 
   const load = useCallback(async () => {
     if (!profile || !entity) return;
@@ -82,8 +78,7 @@ export function DefinitionTab({ tab }: { tab: Tab }) {
   }
 
   const applyStatements = () => {
-    // Re-create the view: drop then run the edited CREATE.
-    setPreview([`DROP VIEW IF EXISTS ${qualified(profile.engine, tab)}`, ddl.trim()]);
+    setPreview(textPlan(profile.engine, entity.namespace, kind, entity.name, ddl, recreate));
   };
 
   const runApply = async () => {
@@ -92,6 +87,7 @@ export function DefinitionTab({ tab }: { tab: Tab }) {
       await ipc.applyDdl(profile.id, preview);
       setPreview(null);
       await load();
+      void useTree.getState().loadEntities(profile.id, entity.namespace).catch(() => {});
     } catch (e) {
       setError(errorMessage(e));
       setPreview(null);
@@ -118,8 +114,14 @@ export function DefinitionTab({ tab }: { tab: Tab }) {
             Apply changes…
           </button>
         )}
-        {!editable && kind !== "table" && (
-          <span className="text-[11px] text-zinc-600">read-only (edit DDL elsewhere)</span>
+        {kind === "view" && profile.engine === "postgres" && (
+          <label
+            className="flex items-center gap-1.5 text-[11px] text-zinc-400"
+            title="Needed to remove, reorder or retype columns. Rights granted on the view are lost."
+          >
+            <input type="checkbox" checked={recreate} onChange={(e) => setRecreate(e.target.checked)} />
+            drop and create again (loses rights on the view)
+          </label>
         )}
         <span className="ml-auto text-[11px] text-zinc-600">
           {entity.namespace.database ?? entity.namespace.schema ?? ""} · {profile.engine}
@@ -146,8 +148,8 @@ export function DefinitionTab({ tab }: { tab: Tab }) {
       </div>
 
       {preview && (
-        <Modal title="Apply view changes" wide onClose={() => setPreview(null)}>
-          <p className="mb-2 text-xs text-zinc-400">These statements will run in order:</p>
+        <Modal title={`Apply changes to the ${kind}`} wide onClose={() => setPreview(null)}>
+          <p className="mb-2 text-xs text-zinc-400">These statements run in one transaction, so a failure changes nothing:</p>
           <pre className="max-h-[50vh] overflow-auto rounded bg-zinc-950 p-3 font-mono text-xs text-zinc-300">
             {preview.join(";\n\n")}
           </pre>

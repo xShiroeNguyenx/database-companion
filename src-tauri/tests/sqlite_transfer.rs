@@ -3,7 +3,7 @@
 
 use database_companion_lib::core::driver::Connection;
 use database_companion_lib::core::dump::script_statement;
-use database_companion_lib::core::query::{EntityPath, ExecOpts, NamespacePath, QueryInput};
+use database_companion_lib::core::query::{EntityPath, ExecOpts, NamespacePath, OnDuplicate, QueryInput};
 use database_companion_lib::core::session::SessionRegistry;
 use database_companion_lib::core::value::DbValue;
 use database_companion_lib::drivers::sql_common::{split_statements, Dialect};
@@ -106,7 +106,7 @@ async fn bulk_insert_text_writes_every_row_and_null() {
         .map(|i| vec![Some(i.to_string()), if i % 10 == 0 { None } else { Some(format!("it's {i}")) }])
         .collect();
     let n = drv
-        .bulk_insert_text(&ent, &["id".to_string(), "name".to_string()], rows)
+        .bulk_insert_text(&ent, &["id".to_string(), "name".to_string()], rows, &OnDuplicate::Fail)
         .await
         .unwrap();
     assert_eq!(n, 20_000);

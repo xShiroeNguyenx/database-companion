@@ -5,20 +5,26 @@ use sqlx::{Column, PgPool, Row, TypeInfo, ValueRef};
 use crate::core::csv_import::copy_csv_line;
 use crate::core::driver::{Capabilities, Connection, ScriptOutcome};
 use crate::core::query::{
-    AppliedChanges, ColumnInfo, DdlPlan, Entity, EntityMeta, EntityPath, ExecOpts, FkInfo,
+    OnDuplicate,
+    AppliedChanges, CheckDef, ColumnDef, ColumnInfo, DdlPlan, Entity, EntityMeta, EntityPath, ExecOpts, FkDef,
+    FkInfo, IndexDef,
     IndexInfo, Namespace, NamespacePath, QueryInput, QueryResult, RowChange, TableDef,
 };
 use crate::core::session::SessionRegistry;
 use crate::core::value::DbValue;
 use crate::error::AppError;
 
+use super::ddl_gen::{pg_alter, pg_create, pg_serial_to_identity};
 use super::sql_common::{
-    build_row_change_sql, build_select_cell, create_table_sql, Dialect, MAX_CELL_BYTES,
+    on_duplicate_sql,
+    build_row_change_sql, build_select_cell, Dialect, MAX_CELL_BYTES,
 };
 use super::sql_exec::{apply_session_setup, preflight_session_setup, fetch_all_static, run_script, run_statements_isolated};
 
 pub struct PostgresDriver {
     pool: PgPool,
+    /// For the extra connection that stops a query (see `cancel_backend`).
+    opts: PgConnectOptions,
 }
 
 pub struct PostgresConfig {
@@ -74,10 +80,10 @@ impl PostgresDriver {
                     Box::pin(async move { apply_session_setup::<sqlx::Postgres>(conn, &setup).await })
                 }
             })
-            .connect_with(opts)
+            .connect_with(opts.clone())
             .await
             .map_err(|e| AppError::Driver(e.to_string()))?;
-        Ok(Self { pool })
+        Ok(Self { pool, opts })
     }
 
     fn q(ident: &str) -> String {
@@ -333,9 +339,10 @@ impl Connection for PostgresDriver {
              JOIN pg_class ic ON ic.oid = i.indexrelid \
              JOIN pg_class tc ON tc.oid = i.indrelid \
              JOIN pg_namespace n ON n.oid = tc.relnamespace \
-             JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = ANY(i.indkey) \
+             CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, pos) \
+             JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = k.attnum \
              WHERE n.nspname = $1 AND tc.relname = $2 AND NOT i.indisprimary \
-             ORDER BY ic.relname",
+             ORDER BY ic.relname, k.pos",
         )
         .bind(&schema)
         .bind(&entity.name)
@@ -353,16 +360,19 @@ impl Connection for PostgresDriver {
         }
 
         let fks = sqlx::query(
-            "SELECT tc.constraint_name, kcu.column_name, ccu.table_name, ccu.column_name, \
-                    ccu.table_schema \
-             FROM information_schema.table_constraints tc \
-             JOIN information_schema.key_column_usage kcu \
-               ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema \
-             JOIN information_schema.constraint_column_usage ccu \
-               ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema \
-             WHERE tc.constraint_type = 'FOREIGN KEY' \
-               AND tc.table_schema = $1 AND tc.table_name = $2 \
-             ORDER BY tc.constraint_name",
+            // conkey and confkey pair up by position; information_schema
+            // cannot tell which column of a composite key references which.
+            "SELECT con.conname, a.attname, rc.relname, ra.attname, rn.nspname \
+             FROM pg_constraint con \
+             JOIN pg_class c ON c.oid = con.conrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_class rc ON rc.oid = con.confrelid \
+             JOIN pg_namespace rn ON rn.oid = rc.relnamespace \
+             CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(col, ref, pos) \
+             JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.col \
+             JOIN pg_attribute ra ON ra.attrelid = rc.oid AND ra.attnum = k.ref \
+             WHERE con.contype = 'f' AND n.nspname = $1 AND c.relname = $2 \
+             ORDER BY con.conname, k.pos",
         )
         .bind(&schema)
         .bind(&entity.name)
@@ -391,6 +401,181 @@ impl Connection for PostgresDriver {
         }
 
         Ok(EntityMeta { columns, indexes, foreign_keys, info: None })
+    }
+
+    async fn table_def(&self, entity: &EntityPath) -> Result<TableDef, AppError> {
+        let schema = entity.namespace.schema.clone().unwrap_or_else(|| "public".into());
+        let mut def = TableDef { name: entity.name.clone(), ..Default::default() };
+        let head = sqlx::query(
+            "SELECT c.oid::int8, obj_description(c.oid, 'pg_class'), \
+                    CASE WHEN c.relkind = 'p' THEN 'PARTITION BY ' || pg_get_partkeydef(c.oid) END, \
+                    c.relispartition, \
+                    EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid) \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p', 'f')",
+        )
+        .bind(&schema)
+        .bind(&entity.name)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| AppError::Query(format!("no table '{}'", entity.name)))?;
+        let oid: i64 = head.get(0);
+        def.options.comment = head.get(1);
+        def.options.partition = head.get(2);
+        if head.get::<bool, _>(3) {
+            def.warnings.push("this table is a partition of another table".into());
+        } else if head.get::<bool, _>(4) {
+            def.warnings.push("this table inherits from another table".into());
+        }
+
+        // to_jsonb: attgenerated does not exist before PostgreSQL 12.
+        let cols = sqlx::query(
+            "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull, \
+                    pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, \
+                    COALESCE(to_jsonb(a)->>'attgenerated', ''), \
+                    CASE WHEN a.attcollation <> t.typcollation THEN co.collname::text END, \
+                    col_description(a.attrelid, a.attnum::int4) \
+             FROM pg_attribute a \
+             JOIN pg_type t ON t.oid = a.atttypid \
+             LEFT JOIN pg_collation co ON co.oid = a.attcollation \
+             LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+             WHERE a.attrelid = $1::int8::oid AND a.attnum > 0 AND NOT a.attisdropped \
+             ORDER BY a.attnum",
+        )
+        .bind(oid)
+        .fetch_all(&self.pool)
+        .await?;
+        for r in &cols {
+            let name: String = r.get(0);
+            let expr: Option<String> = r.get(3);
+            let identity: String = r.get(4);
+            let generated = !r.get::<String, _>(5).is_empty();
+            def.columns.push(ColumnDef {
+                original_name: Some(name.clone()),
+                name,
+                data_type: r.get(1),
+                nullable: !r.get::<bool, _>(2),
+                default: if generated { None } else { expr.clone() },
+                generated: if generated { expr } else { None },
+                generated_stored: generated,
+                auto_increment: !identity.is_empty(),
+                extra: (identity == "a").then(|| "ALWAYS".to_string()),
+                collation: r.get(6),
+                comment: r.get(7),
+                ..Default::default()
+            });
+        }
+
+        let cons = sqlx::query(
+            "SELECT con.conname::text, con.contype::text, pg_get_constraintdef(con.oid), \
+                    ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY k(n, pos) \
+                          JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.n ORDER BY k.pos), \
+                    ARRAY(SELECT a.attname::text FROM unnest(con.confkey) WITH ORDINALITY k(n, pos) \
+                          JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.n ORDER BY k.pos), \
+                    rc.relname::text, rn.nspname::text, con.confdeltype::text, con.confupdtype::text, \
+                    con.confmatchtype::text, con.condeferrable, con.condeferred, con.convalidated \
+             FROM pg_constraint con \
+             LEFT JOIN pg_class rc ON rc.oid = con.confrelid \
+             LEFT JOIN pg_namespace rn ON rn.oid = rc.relnamespace \
+             WHERE con.conrelid = $1::int8::oid ORDER BY con.conname",
+        )
+        .bind(oid)
+        .fetch_all(&self.pool)
+        .await?;
+        for r in &cons {
+            let name: String = r.get(0);
+            let text: String = r.get(2);
+            let columns: Vec<String> = r.get(3);
+            match r.get::<String, _>(1).as_str() {
+                "p" => {
+                    for c in def.columns.iter_mut().filter(|c| columns.contains(&c.name)) {
+                        c.is_pk = true;
+                    }
+                    def.pk_name = Some(name);
+                    def.pk_columns = columns;
+                }
+                "c" => {
+                    let (expr, extra) = split_check(&text);
+                    def.checks.push(CheckDef { name, expr, extra });
+                }
+                "f" => {
+                    let mut extra: Vec<&str> = Vec::new();
+                    if r.get::<String, _>(9) == "f" {
+                        extra.push("MATCH FULL");
+                    }
+                    if r.get::<bool, _>(10) {
+                        extra.push("DEFERRABLE");
+                    }
+                    if r.get::<bool, _>(11) {
+                        extra.push("INITIALLY DEFERRED");
+                    }
+                    if !r.get::<bool, _>(12) {
+                        extra.push("NOT VALID");
+                    }
+                    let ref_schema: Option<String> = r.get(6);
+                    def.foreign_keys.push(FkDef {
+                        name,
+                        columns,
+                        ref_table: r.get::<Option<String>, _>(5).unwrap_or_default(),
+                        ref_columns: r.get(4),
+                        on_delete: fk_action(&r.get::<String, _>(7)),
+                        on_update: fk_action(&r.get::<String, _>(8)),
+                        ref_schema: ref_schema.filter(|s| *s != schema),
+                        extra: (!extra.is_empty()).then(|| extra.join(" ")),
+                    });
+                }
+                // Unique constraints come with their index below.
+                "u" | "n" | "t" => {}
+                _ => def.warnings.push(format!("constraint {name}: {text}")),
+            }
+        }
+
+        // An index is "simple" when a list of columns says it all.
+        let idx = sqlx::query(
+            "SELECT ic.relname::text, i.indisunique, pg_get_indexdef(i.indexrelid), con.oid IS NOT NULL, \
+                    COALESCE(con.condeferrable, false), COALESCE(con.condeferred, false), \
+                    am.amname = 'btree' AND i.indpred IS NULL AND i.indexprs IS NULL \
+                      AND ic.reloptions IS NULL \
+                      AND i.indnatts = array_length(i.indclass::oid[], 1) \
+                      AND 0 = ALL (i.indoption::int2[]) \
+                      AND NOT EXISTS (SELECT 1 FROM pg_opclass oc WHERE oc.oid = ANY (i.indclass::oid[]) AND NOT oc.opcdefault), \
+                    ARRAY(SELECT a.attname::text FROM unnest(i.indkey::int2[]) WITH ORDINALITY k(n, pos) \
+                          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.n ORDER BY k.pos) \
+             FROM pg_index i \
+             JOIN pg_class ic ON ic.oid = i.indexrelid \
+             JOIN pg_am am ON am.oid = ic.relam \
+             LEFT JOIN pg_constraint con ON con.conindid = i.indexrelid AND con.contype = 'u' \
+             WHERE i.indrelid = $1::int8::oid AND NOT i.indisprimary AND NOT i.indisexclusion \
+             ORDER BY ic.relname",
+        )
+        .bind(oid)
+        .fetch_all(&self.pool)
+        .await?;
+        for r in &idx {
+            let text: String = r.get(2);
+            let constraint: bool = r.get(3);
+            let simple: bool = r.get(6);
+            let extra = match (r.get::<bool, _>(4), r.get::<bool, _>(5)) {
+                (true, true) => Some("DEFERRABLE INITIALLY DEFERRED".to_string()),
+                (true, false) => Some("DEFERRABLE".to_string()),
+                _ => None,
+            };
+            let collated = text.contains(" COLLATE ") || text.contains(" NULLS NOT DISTINCT");
+            def.indexes.push(IndexDef {
+                name: r.get(0),
+                columns: r.get(7),
+                unique: r.get(1),
+                constraint,
+                definition: if (simple && !collated) || constraint {
+                    None
+                } else {
+                    text.find(" USING ").map(|i| text[i + 1..].to_string())
+                },
+                extra,
+                ..Default::default()
+            });
+        }
+        Ok(def)
     }
 
     async fn execute(
@@ -487,6 +672,14 @@ impl Connection for PostgresDriver {
         Ok(())
     }
 
+    async fn cancel_backend(&self, id: i64) -> Result<(), AppError> {
+        use sqlx::{ConnectOptions, Connection as _, Executor};
+        let mut conn = self.opts.connect().await?;
+        let res = conn.execute(format!("SELECT pg_cancel_backend({id})").as_str()).await;
+        let _ = conn.close().await;
+        res.map(|_| ()).map_err(AppError::from)
+    }
+
     async fn server_info(&self) -> Result<QueryResult, AppError> {
         fetch_all_static(
             &self.pool,
@@ -568,47 +761,13 @@ impl Connection for PostgresDriver {
             }
             _ => {
                 // PG has no SHOW CREATE TABLE — rebuild from the catalog.
-                let meta = self.describe(entity).await?;
-                let table = crate::core::query::TableDef {
-                    name: entity.name.clone(),
-                    columns: meta
-                        .columns
-                        .iter()
-                        .map(|c| crate::core::query::ColumnDef {
-                            name: c.name.clone(),
-                            original_name: None,
-                            data_type: c.data_type.clone(),
-                            nullable: c.nullable,
-                            default: c.default.clone(),
-                            is_pk: c.is_pk,
-                            auto_increment: false,
-                        })
-                        .collect(),
-                    indexes: meta
-                        .indexes
-                        .iter()
-                        .filter(|i| !i.name.ends_with("_pkey"))
-                        .map(|i| crate::core::query::IndexDef {
-                            name: i.name.clone(),
-                            columns: i.columns.clone(),
-                            unique: i.unique,
-                        })
-                        .collect(),
-                    foreign_keys: meta
-                        .foreign_keys
-                        .iter()
-                        .map(|f| crate::core::query::FkDef {
-                            name: f.name.clone(),
-                            columns: f.columns.clone(),
-                            ref_table: f.ref_table.clone(),
-                            ref_columns: f.ref_columns.clone(),
-                            on_delete: None,
-                            on_update: None,
-                        })
-                        .collect(),
-                };
+                let mut table = self.table_def(entity).await?;
+                pg_serial_to_identity(&mut table);
                 let mut sql = String::from("-- Reconstructed from the catalog (not the original DDL)\n");
-                sql.push_str(&create_table_sql(Dialect::Postgres, &qualified, &table).join(";\n"));
+                for w in &table.warnings {
+                    sql.push_str(&format!("-- Not included: {}\n", w.replace('\n', " ")));
+                }
+                sql.push_str(&pg_create(schema, &table)?.join(";\n"));
                 sql.push(';');
                 Ok(sql)
             }
@@ -660,15 +819,15 @@ impl Connection for PostgresDriver {
     async fn generate_ddl(&self, plan: &DdlPlan) -> Result<Vec<String>, AppError> {
         match plan {
             DdlPlan::Create { namespace, table } => {
-                let schema = namespace.schema.as_deref().unwrap_or("public");
-                let name = format!("{}.{}", Self::q(schema), Self::q(&table.name));
-                Ok(create_table_sql(Dialect::Postgres, &name, table))
+                pg_create(namespace.schema.as_deref().unwrap_or("public"), table)
             }
             DdlPlan::Drop { namespace, name } => {
                 let schema = namespace.schema.as_deref().unwrap_or("public");
                 Ok(vec![format!("DROP TABLE {}.{}", Self::q(schema), Self::q(name))])
             }
-            DdlPlan::Alter { namespace, from, to } => Ok(pg_alter(namespace, from, to)),
+            DdlPlan::Alter { namespace, from, to } => {
+                pg_alter(namespace.schema.as_deref().unwrap_or("public"), from, to)
+            }
         }
     }
 
@@ -699,15 +858,27 @@ impl Connection for PostgresDriver {
         entity: &EntityPath,
         columns: &[String],
         rows: Vec<Vec<Option<String>>>,
+        on_dup: &OnDuplicate,
     ) -> Result<u64, AppError> {
-        use sqlx::postgres::PgPoolCopyExt;
-        let cols: Vec<String> = columns.iter().map(|c| Self::q(c)).collect();
-        let stmt = format!(
-            "COPY {} ({}) FROM STDIN WITH (FORMAT csv, NULL '\\N')",
-            Self::qualified(entity),
-            cols.join(", ")
-        );
-        let mut copy = self.pool.copy_in_raw(&stmt).await?;
+        use sqlx::Executor;
+        let cols = columns.iter().map(|c| Self::q(c)).collect::<Vec<_>>().join(", ");
+        let target = Self::qualified(entity);
+        let tail = on_duplicate_sql(Dialect::Postgres, columns, on_dup)?;
+        let staged = *on_dup != OnDuplicate::Fail;
+        let mut tx = self.pool.begin().await?;
+        // COPY has no ON CONFLICT, so those rows go through a temporary table.
+        if staged {
+            (&mut *tx)
+                .execute(
+                    format!("CREATE TEMP TABLE __dbc_import ON COMMIT DROP AS SELECT {cols} FROM {target} WITH NO DATA")
+                        .as_str(),
+                )
+                .await?;
+            (&mut *tx).execute("ALTER TABLE pg_temp.__dbc_import ADD COLUMN __dbc_n bigserial").await?;
+        }
+        let into = if staged { "pg_temp.__dbc_import" } else { target.as_str() };
+        let stmt = format!("COPY {into} ({cols}) FROM STDIN WITH (FORMAT csv, NULL '\\N')");
+        let mut copy = tx.copy_in_raw(&stmt).await?;
         let mut buf = String::with_capacity(256 * 1024);
         for row in &rows {
             buf.push_str(&copy_csv_line(row));
@@ -719,7 +890,22 @@ impl Connection for PostgresDriver {
         if !buf.is_empty() {
             copy.send(buf.as_bytes()).await?;
         }
-        Ok(copy.finish().await?)
+        let copied = copy.finish().await?;
+        if staged {
+            // One statement cannot update a row twice: of rows with the same
+            // key, the last one in the file wins.
+            let select = match on_dup {
+                OnDuplicate::Update(keys) => {
+                    let k = keys.iter().map(|c| Self::q(c)).collect::<Vec<_>>().join(", ");
+                    format!("SELECT DISTINCT ON ({k}) {cols} FROM pg_temp.__dbc_import ORDER BY {k}, __dbc_n DESC")
+                }
+                _ => format!("SELECT {cols} FROM pg_temp.__dbc_import ORDER BY __dbc_n"),
+            };
+            let sql = format!("INSERT INTO {target} ({cols}) OVERRIDING SYSTEM VALUE {select}{tail}");
+            (&mut *tx).execute(sql.as_str()).await?;
+        }
+        tx.commit().await?;
+        Ok(copied)
     }
 
     async fn close(&self) {
@@ -727,144 +913,48 @@ impl Connection for PostgresDriver {
     }
 }
 
-fn pg_alter(ns: &NamespacePath, from: &TableDef, to: &TableDef) -> Vec<String> {
-    let q = |s: &str| Dialect::Postgres.quote_ident(s);
-    let schema = ns.schema.as_deref().unwrap_or("public");
-    let table_now = format!("{}.{}", q(schema), q(&from.name));
-    let mut stmts = Vec::new();
-
-    let from_cols: std::collections::HashMap<&str, _> =
-        from.columns.iter().map(|c| (c.name.as_str(), c)).collect();
-    let to_origs: std::collections::HashSet<&str> = to
-        .columns
-        .iter()
-        .map(|c| c.original_name.as_deref().unwrap_or(c.name.as_str()))
-        .collect();
-
-    for old in &from.columns {
-        if !to_origs.contains(old.name.as_str()) {
-            stmts.push(format!("ALTER TABLE {table_now} DROP COLUMN {}", q(&old.name)));
-        }
-    }
-    for c in &to.columns {
-        match c.original_name.as_deref() {
-            None => {
-                let mut s =
-                    format!("ALTER TABLE {table_now} ADD COLUMN {} {}", q(&c.name), c.data_type);
-                if !c.nullable {
-                    s.push_str(" NOT NULL");
-                }
-                if let Some(d) = &c.default {
-                    if !d.is_empty() {
-                        s.push_str(&format!(" DEFAULT {d}"));
-                    }
-                }
-                stmts.push(s);
-            }
-            Some(orig) => {
-                let cur_name = if orig != c.name {
-                    stmts.push(format!(
-                        "ALTER TABLE {table_now} RENAME COLUMN {} TO {}",
-                        q(orig),
-                        q(&c.name)
-                    ));
-                    c.name.as_str()
-                } else {
-                    c.name.as_str()
-                };
-                if let Some(old) = from_cols.get(orig) {
-                    if old.data_type != c.data_type {
-                        stmts.push(format!(
-                            "ALTER TABLE {table_now} ALTER COLUMN {} TYPE {} USING {}::{}",
-                            q(cur_name),
-                            c.data_type,
-                            q(cur_name),
-                            c.data_type
-                        ));
-                    }
-                    if old.nullable != c.nullable {
-                        stmts.push(format!(
-                            "ALTER TABLE {table_now} ALTER COLUMN {} {} NOT NULL",
-                            q(cur_name),
-                            if c.nullable { "DROP" } else { "SET" }
-                        ));
-                    }
-                    if old.default != c.default {
-                        match &c.default {
-                            Some(d) if !d.is_empty() => stmts.push(format!(
-                                "ALTER TABLE {table_now} ALTER COLUMN {} SET DEFAULT {d}",
-                                q(cur_name)
-                            )),
-                            _ => stmts.push(format!(
-                                "ALTER TABLE {table_now} ALTER COLUMN {} DROP DEFAULT",
-                                q(cur_name)
-                            )),
-                        }
-                    }
+/// `CHECK ((a > 0)) NO INHERIT` → the expression and what follows it.
+fn split_check(text: &str) -> (String, Option<String>) {
+    let body = text.strip_prefix("CHECK (").unwrap_or(text);
+    let (mut depth, mut in_str, mut in_ident) = (1i32, false, false);
+    for (i, c) in body.char_indices() {
+        match c {
+            '\'' if !in_ident => in_str = !in_str,
+            '"' if !in_str => in_ident = !in_ident,
+            '(' if !in_str && !in_ident => depth += 1,
+            ')' if !in_str && !in_ident => {
+                depth -= 1;
+                if depth == 0 {
+                    let rest = body[i + 1..].trim();
+                    return (body[..i].to_string(), (!rest.is_empty()).then(|| rest.to_string()));
                 }
             }
+            _ => {}
         }
     }
+    (body.to_string(), None)
+}
 
-    // Index diff (indexes are schema-qualified objects in PG).
-    let from_ix: std::collections::HashMap<&str, _> =
-        from.indexes.iter().map(|i| (i.name.as_str(), i)).collect();
-    let to_ix: std::collections::HashMap<&str, _> =
-        to.indexes.iter().map(|i| (i.name.as_str(), i)).collect();
-    for name in from_ix.keys() {
-        if !to_ix.contains_key(name) {
-            stmts.push(format!("DROP INDEX {}.{}", q(schema), q(name)));
-        }
+fn fk_action(code: &str) -> Option<String> {
+    match code {
+        "c" => Some("CASCADE".into()),
+        "n" => Some("SET NULL".into()),
+        "d" => Some("SET DEFAULT".into()),
+        "r" => Some("RESTRICT".into()),
+        _ => None,
     }
-    for ix in &to.indexes {
-        let changed = from_ix
-            .get(ix.name.as_str())
-            .map(|old| old.columns != ix.columns || old.unique != ix.unique)
-            .unwrap_or(true);
-        if changed {
-            if from_ix.contains_key(ix.name.as_str()) {
-                stmts.push(format!("DROP INDEX {}.{}", q(schema), q(&ix.name)));
-            }
-            stmts.push(format!(
-                "CREATE {}INDEX {} ON {table_now} ({})",
-                if ix.unique { "UNIQUE " } else { "" },
-                q(&ix.name),
-                ix.columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ")
-            ));
-        }
-    }
+}
 
-    // FK diff.
-    let from_fk: std::collections::HashMap<&str, _> =
-        from.foreign_keys.iter().map(|f| (f.name.as_str(), f)).collect();
-    let to_fk: std::collections::HashMap<&str, _> =
-        to.foreign_keys.iter().map(|f| (f.name.as_str(), f)).collect();
-    for name in from_fk.keys() {
-        if !to_fk.contains_key(name) {
-            stmts.push(format!("ALTER TABLE {table_now} DROP CONSTRAINT {}", q(name)));
-        }
-    }
-    for fk in &to.foreign_keys {
-        if !from_fk.contains_key(fk.name.as_str()) {
-            let mut s = format!(
-                "ALTER TABLE {table_now} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
-                q(&fk.name),
-                fk.columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", "),
-                q(&fk.ref_table),
-                fk.ref_columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ")
-            );
-            if let Some(od) = &fk.on_delete {
-                s.push_str(&format!(" ON DELETE {od}"));
-            }
-            if let Some(ou) = &fk.on_update {
-                s.push_str(&format!(" ON UPDATE {ou}"));
-            }
-            stmts.push(s);
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    if from.name != to.name {
-        stmts.push(format!("ALTER TABLE {table_now} RENAME TO {}", q(&to.name)));
+    #[test]
+    fn check_text_is_split_at_its_own_parenthesis() {
+        assert_eq!(split_check("CHECK ((a > 0))"), ("(a > 0)".into(), None));
+        assert_eq!(
+            split_check("CHECK ((n <> ')'::text)) NO INHERIT"),
+            ("(n <> ')'::text)".into(), Some("NO INHERIT".into()))
+        );
     }
-    stmts
 }

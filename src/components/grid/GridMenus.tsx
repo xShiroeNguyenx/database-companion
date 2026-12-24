@@ -3,6 +3,7 @@
 
 import { useRef, useState, type ReactNode } from "react";
 import { QUICK_FILTER_LABELS, type QuickFilterOp } from "../../lib/quickFilter";
+import { INSERT_LABELS, type InsertKind } from "../../lib/cellEditing";
 import { btn, btnPrimary, Modal } from "../ui";
 import type { CopyFormat } from "./clipboard";
 
@@ -74,6 +75,9 @@ export interface CellMenuProps {
   fkTarget?: { label: string; enabled: boolean };
   onFollowFk?: () => void;
   onSetNull: () => void;
+  /** What "Insert value" would write into the selected cells. */
+  insertPreview: Record<InsertKind, string>;
+  onInsertValue: (kind: InsertKind) => void;
   onDuplicate: (withKeys: boolean) => void;
   onLoadFile: () => void;
   onDeleteRow: () => void;
@@ -81,7 +85,7 @@ export interface CellMenuProps {
 
 export function GridContextMenu(p: CellMenuProps) {
   return (
-    <MenuFrame x={p.x} y={p.y} height={p.editable ? 470 : 300}>
+    <MenuFrame x={p.x} y={p.y} height={p.editable ? 500 : 300}>
       <button className={item} onClick={p.onCopyCell}>
         Copy cell
       </button>
@@ -146,6 +150,15 @@ export function GridContextMenu(p: CellMenuProps) {
           <button className={item} onClick={p.onSetNull}>
             Set NULL
           </button>
+          <SubMenu label="Insert value">
+            {(Object.keys(INSERT_LABELS) as InsertKind[]).map((k) => (
+              <button key={k} className={item} onClick={() => p.onInsertValue(k)}>
+                <span className="w-24 shrink-0 text-zinc-400">{INSERT_LABELS[k]}</span>
+                <span className="truncate font-mono">{p.insertPreview[k]}</span>
+              </button>
+            ))}
+            <div className="px-3 pt-1 text-[10px] text-zinc-500">Time of this computer, not of the server.</div>
+          </SubMenu>
           <button className={item} onClick={p.onLoadFile}>
             Load file into cell…
           </button>

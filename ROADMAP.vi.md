@@ -50,7 +50,7 @@ Toàn bộ roadmap sau 1.0 đã được hiện thực.
 - **Tự động cập nhật** — cập nhật trong ứng dụng qua `tauri-plugin-updater` (cần khóa ký và endpoint phát hành; xem `docs/UPDATES.md`).
 - **Build đa nền tảng** — CI và workflow release cho Windows, macOS (Intel + Apple Silicon) và Linux, mỗi nền tảng dùng kho credential gốc của hệ điều hành.
 
-### ✅ v1.2.0 — Bắt kịp HeidiSQL *(hiện tại)*
+### ✅ v1.2.0 — Bắt kịp HeidiSQL
 Bắt kịp những tính năng HeidiSQL có, ở những gì dùng hằng ngày.
 
 - **Lưới & sửa dữ liệu** — lọc nhanh từ một ô, đi theo và tra cứu khoá ngoại, editor ENUM/SET và ngày giờ, nạp/lưu BLOB từ file, sắp xếp nhiều cột, ẩn cột, nhân bản dòng không kèm khoá.
@@ -59,6 +59,16 @@ Bắt kịp những tính năng HeidiSQL có, ở những gì dùng hằng ngày
 - **Export & dump** — HTML / Markdown / XML / JSON Lines và thêm biến thể SQL; nhiều tuỳ chọn dump hơn; import CSV thông minh hơn.
 - **Kết nối & quản trị** — thư mục connection, startup script, query timeout, ping giữ kết nối, ẩn database, chứng chỉ client SSL, sửa biến server, FLUSH, mật khẩu user, SQLite ATTACH.
 - **Cập nhật trong app** — đã bật, bản phát hành được ký và đăng trên GitHub.
+
+### ✅ v1.3.0 — Designer đầy đủ, quyền user & form cho object *(hiện tại)*
+Đợt bắt kịp HeidiSQL thứ hai.
+
+- **Trình thiết kế bảng** — mọi thuộc tính của cột, index, khoá ngoại, CHECK và bảng, không mất gì khi đổi bảng.
+- **Quyền user** — theo server, database, bảng và cột, cùng role, giới hạn và chép tài khoản.
+- **Dừng truy vấn đang chạy** ngay trên server.
+- **Object database** — form cho view, routine, trigger và event; chép bảng với phần cấu trúc và dòng tự chọn; bảo trì nhiều bảng cùng lúc.
+- **Dữ liệu** — import CSV bỏ qua hoặc ghi đè dòng đã có, mỗi file một dòng vào cột BLOB, sinh sẵn câu SQL và giá trị ô.
+- **Không gian làm việc** — đổi tên và đóng hàng loạt tab, gập code, phím tắt tuỳ biến, SQL log ghi ra đĩa.
 
 ---
 

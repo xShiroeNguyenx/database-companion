@@ -2,7 +2,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::core::query::{
-    table_def_from_meta, ColumnInfo, DdlPlan, EntityPath, FkInfo, NamespacePath, TableDef,
+    ColumnInfo, DdlPlan, EntityPath, FkInfo, NamespacePath, ProgramSession, TableDef,
 };
 use crate::error::AppError;
 use crate::state::AppState;
@@ -25,6 +25,28 @@ pub async fn apply_ddl(
     state.connection(&profile_id)?.apply_ddl(statements).await
 }
 
+#[tauri::command]
+pub async fn save_object(
+    state: State<'_, AppState>,
+    profile_id: String,
+    namespace: NamespacePath,
+    session: ProgramSession,
+    statements: Vec<String>,
+    restore: Option<String>,
+) -> Result<(), AppError> {
+    state.connection(&profile_id)?.save_object(&namespace, session, statements, restore).await
+}
+
+/// One table's full definition, for the designer and *Copy table*.
+#[tauri::command]
+pub async fn table_def(
+    state: State<'_, AppState>,
+    profile_id: String,
+    entity: EntityPath,
+) -> Result<TableDef, AppError> {
+    state.connection(&profile_id)?.table_def(&entity).await
+}
+
 #[derive(Serialize)]
 pub struct ErdTable {
     pub name: String,
@@ -33,7 +55,6 @@ pub struct ErdTable {
 }
 
 /// Snapshot every table's structure in a namespace, for Structure Sync diffing.
-/// Reuses `table_def_from_meta` so the shape matches `generate_ddl` exactly.
 #[tauri::command]
 pub async fn snapshot_table_defs(
     state: State<'_, AppState>,
@@ -44,10 +65,7 @@ pub async fn snapshot_table_defs(
     let entities = conn.entities(&namespace).await?;
     let mut defs = Vec::new();
     for e in entities.into_iter().filter(|e| e.kind == "table") {
-        let meta = conn
-            .describe(&EntityPath { namespace: namespace.clone(), name: e.name.clone() })
-            .await?;
-        defs.push(table_def_from_meta(&e.name, &meta));
+        defs.push(conn.table_def(&EntityPath { namespace: namespace.clone(), name: e.name }).await?);
     }
     Ok(defs)
 }

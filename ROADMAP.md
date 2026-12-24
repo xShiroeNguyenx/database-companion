@@ -50,7 +50,7 @@ The post‑1.0 roadmap, delivered.
 - **Auto‑update** — in‑app updates via `tauri-plugin-updater` (needs a signing key and release endpoint; see `docs/UPDATES.md`).
 - **Cross‑platform builds** — CI and release workflows for Windows, macOS (Intel + Apple Silicon) and Linux, with the native credential store on each.
 
-### ✅ v1.2.0 — HeidiSQL catch‑up *(current)*
+### ✅ v1.2.0 — HeidiSQL catch‑up
 Closing the gaps with HeidiSQL in the features used every day.
 
 - **Grid & data editing** — quick filters from a cell, foreign‑key navigation and lookup, ENUM/SET and date/time editors, load/save BLOBs from files, multi‑column sort, hidden columns, duplicate a row without its keys.
@@ -59,6 +59,16 @@ Closing the gaps with HeidiSQL in the features used every day.
 - **Export & dump** — HTML / Markdown / XML / JSON Lines and more SQL variants; richer dump options; smarter CSV import.
 - **Connections & admin** — connection folders, startup scripts, query timeouts, keep‑alive, hidden databases, SSL client certificates, editing server variables, FLUSH, user passwords, SQLite ATTACH.
 - **In‑app updates** — switched on, with signed releases published on GitHub.
+
+### ✅ v1.3.0 — Complete designer, user rights & object forms *(current)*
+The second round of HeidiSQL catch‑up.
+
+- **Table designer** — every column, index, foreign‑key, CHECK and table attribute, none lost when a table changes.
+- **User rights** — per server, database, table and column, plus roles, limits and account copies.
+- **Stop a running query** on the server.
+- **Database objects** — forms for views, routines, triggers and events; copy a table with a choice of parts and rows; maintain many tables at once.
+- **Data** — CSV import that skips or overwrites existing rows, one row per file into a BLOB column, generated SQL statements and cell values.
+- **Workspace** — tab renaming and bulk closing, code folding, custom shortcuts, the SQL log on disk.
 
 ---
 

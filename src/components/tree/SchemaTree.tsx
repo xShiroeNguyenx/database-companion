@@ -16,14 +16,24 @@ import { RestoreDialog } from "../transfer/RestoreDialog";
 import { TransferDialog } from "../transfer/TransferDialog";
 import { objectTemplate, templateKinds, type RoutineKind } from "../../lib/dbObjects";
 import { CreateDatabaseDialog, RunRoutineDialog } from "./ObjectDialogs";
-import { bulkOpsFor, formatBytes } from "../../lib/dbTools";
+import { bulkOpsFor, formatBytes, maintenanceOps, statementTemplate, type StatementKind } from "../../lib/dbTools";
+import { CopyTableDialog } from "./CopyTableDialog";
+import { MaintenanceDialog } from "./MaintenanceDialog";
 import { BulkEditDialog } from "./BulkEditDialog";
 import { GenerateDataDialog } from "./GenerateDataDialog";
+
+interface MenuItem {
+  label: string;
+  danger?: boolean;
+  action?: () => void;
+  /** A group: opens in place instead of running something. */
+  items?: MenuItem[];
+}
 
 interface MenuState {
   x: number;
   y: number;
-  items: { label: string; danger?: boolean; action: () => void }[];
+  items: MenuItem[];
 }
 
 interface PasswordPromptState {
@@ -60,7 +70,12 @@ export function SchemaTree() {
   const { profiles, states, connect, disconnect, openDialog, remove, refresh, save } = useConnections();
   const tree = useTree();
   const tabs = useTabs();
-  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [menu, setMenuState] = useState<MenuState | null>(null);
+  const [menuGroup, setMenuGroup] = useState<string | null>(null);
+  const setMenu = (m: MenuState | null) => {
+    setMenuState(m);
+    setMenuGroup(null);
+  };
   const [pwPrompt, setPwPrompt] = useState<PasswordPromptState | null>(null);
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -86,6 +101,10 @@ export function SchemaTree() {
     null,
   );
   const [bulkFor, setBulkFor] = useState<{ profile: ConnectionProfile; namespace: NamespacePath } | null>(null);
+  const [maintainFor, setMaintainFor] = useState<{ profile: ConnectionProfile; namespace: NamespacePath } | null>(null);
+  const [copyFor, setCopyFor] = useState<{ profile: ConnectionProfile; namespace: NamespacePath; table: string } | null>(
+    null,
+  );
   const [flushFor, setFlushFor] = useState<ConnectionProfile | null>(null);
   const [infoFor, setInfoFor] = useState<ConnectionProfile | null>(null);
   /** Profiles whose hidden databases are shown anyway. */
@@ -393,17 +412,30 @@ export function SchemaTree() {
             ]
           : []),
         // Starting points for other objects, opened in a query tab to edit and run.
-        ...(caps?.sql
-          ? templateKinds(p.engine).map((kind) => ({
-              label: `New ${kind}…`,
-              action: () =>
-                tabs.open({
-                  kind: "query" as const,
-                  title: `New ${kind} · ${ns.schema ?? ns.database ?? p.name}`,
-                  profileId: p.id,
-                  payload: { sql: objectTemplate(p.engine, kind, ns), namespace: ns },
-                }),
-            }))
+        ...(caps?.sql && templateKinds(p.engine).length > 0
+          ? [
+              {
+                label: "New object",
+                items: templateKinds(p.engine).map((kind) => ({
+                  label: `New ${kind}…`,
+                  action: () =>
+                    // MySQL and MariaDB have a form, the others start from a template.
+                    p.engine === "mysql" || p.engine === "mariadb"
+                      ? tabs.open({
+                          kind: "definition",
+                          title: `New ${kind}`,
+                          profileId: p.id,
+                          payload: { entity: { namespace: ns, name: "" }, objectKind: kind },
+                        })
+                      : tabs.open({
+                          kind: "query",
+                          title: `New ${kind} · ${ns.schema ?? ns.database ?? p.name}`,
+                          profileId: p.id,
+                          payload: { sql: objectTemplate(p.engine, kind, ns), namespace: ns },
+                        }),
+                })),
+              },
+            ]
           : []),
         ...(caps?.erd
           ? [
@@ -468,6 +500,18 @@ export function SchemaTree() {
                     .catch(showError),
               }]
           : []),
+        ...(caps?.sql && sqlEngine(p)
+          ? [
+              {
+                label: "Maintain tables…",
+                action: () =>
+                  void tree
+                    .loadEntities(p.id, ns)
+                    .then(() => setMaintainFor({ profile: p, namespace: ns }))
+                    .catch(showError),
+              },
+            ]
+          : []),
         ...pluginItems("namespace", p, ns),
         ...(p.engine === "sqlite" &&
         ns.database &&
@@ -522,39 +566,18 @@ export function SchemaTree() {
         }),
     }));
 
-  // Engine-specific maintenance statements for a table (run from a query tab).
-  const maintenanceOps = (p: ConnectionProfile, ns: NamespacePath, name: string) => {
-    const q = (s: string) =>
-      p.engine === "mysql" || p.engine === "mariadb"
-        ? `\`${s.replace(/`/g, "``")}\``
-        : `"${s.replace(/"/g, '""')}"`;
-    let qn = q(name);
-    if ((p.engine === "mysql" || p.engine === "mariadb") && ns.database)
-      qn = `${q(ns.database)}.${q(name)}`;
-    if (p.engine === "postgres" && ns.schema) qn = `${q(ns.schema)}.${q(name)}`;
-    switch (p.engine) {
-      case "mysql":
-      case "mariadb":
-        return [
-          { label: "ANALYZE", sql: `ANALYZE TABLE ${qn}` },
-          { label: "OPTIMIZE", sql: `OPTIMIZE TABLE ${qn}` },
-          { label: "CHECK", sql: `CHECK TABLE ${qn}` },
-          { label: "REPAIR", sql: `REPAIR TABLE ${qn}` },
-        ];
-      case "postgres":
-        return [
-          { label: "VACUUM", sql: `VACUUM ${qn}` },
-          { label: "VACUUM ANALYZE", sql: `VACUUM ANALYZE ${qn}` },
-          { label: "ANALYZE", sql: `ANALYZE ${qn}` },
-          { label: "REINDEX", sql: `REINDEX TABLE ${qn}` },
-        ];
-      case "sqlite":
-        return [
-          { label: "VACUUM (database)", sql: `VACUUM` },
-          { label: "REINDEX", sql: `REINDEX ${qn}` },
-        ];
-      default:
-        return [];
+  /** A new query tab with a statement for the table, never run by itself. */
+  const openTemplate = async (p: ConnectionProfile, ns: NamespacePath, entity: Entity, kind: StatementKind) => {
+    try {
+      const { columns } = await ipc.describeEntity(p.id, { namespace: ns, name: entity.name });
+      tabs.open({
+        kind: "query",
+        title: `${kind} · ${entity.name}`,
+        profileId: p.id,
+        payload: { sql: statementTemplate(p.engine, ns, entity.name, columns, kind), namespace: ns },
+      });
+    } catch (e) {
+      showError(e);
     }
   };
 
@@ -574,7 +597,23 @@ export function SchemaTree() {
       items: [
         { label: "Open", action: () => openEntity(p, ns, entity) },
         ...(caps?.sql && isSqlObject
-          ? [{ label: "View DDL", action: () => openDefinition(p, ns, entity) }]
+          ? [
+              {
+                label: isTable ? "View DDL" : `Edit ${entity.kind}…`,
+                action: () => openDefinition(p, ns, entity),
+              },
+            ]
+          : []),
+        ...(caps?.sql && sqlEngine(p) && (isTable || entity.kind === "view")
+          ? [
+              {
+                label: "Generate SQL",
+                items: (isTable
+                  ? (["SELECT", "INSERT", "UPDATE", "DELETE"] as const)
+                  : (["SELECT"] as const)
+                ).map((k) => ({ label: k, action: () => void openTemplate(p, ns, entity, k) })),
+              },
+            ]
           : []),
         ...(caps?.sql &&
         (entity.kind === "procedure" || entity.kind === "function") &&
@@ -623,13 +662,8 @@ export function SchemaTree() {
                   }),
               },
               {
-                label: "Duplicate…",
-                action: () =>
-                  setNamePrompt({
-                    title: `Duplicate "${entity.name}" as`,
-                    initial: `${entity.name}_copy`,
-                    submit: (name) => void tableOp(p, ns, entity, "duplicate", name),
-                  }),
+                label: "Copy table…",
+                action: () => setCopyFor({ profile: p, namespace: ns, table: entity.name }),
               },
               { label: "Truncate", action: () => void tableOp(p, ns, entity, "truncate", "") },
               {
@@ -637,10 +671,13 @@ export function SchemaTree() {
                 danger: true,
                 action: () => void tableOp(p, ns, entity, "drop", ""),
               },
-              ...maintenanceOps(p, ns, entity.name).map((op) => ({
-                label: `Maintain: ${op.label}`,
-                action: () => openMaintenance(p, ns, op.sql),
-              })),
+              {
+                label: "Maintain",
+                items: maintenanceOps(p.engine, ns, entity.name).map((op) => ({
+                  label: op.label,
+                  action: () => openMaintenance(p, ns, op.sql),
+                })),
+              },
             ]
           : []),
         ...(isSqlObject ? pluginItems("table", p, ns, entity.name) : []),
@@ -837,23 +874,48 @@ export function SchemaTree() {
 
       {menu && (
         <div
-          className="fixed z-50 min-w-44 rounded border border-zinc-700 bg-zinc-900 py-1 shadow-xl"
-          style={{ left: menu.x, top: menu.y }}
+          className="fixed z-50 max-h-[94vh] min-w-44 overflow-auto rounded border border-zinc-700 bg-zinc-900 py-1 shadow-xl"
+          style={{
+            left: menu.x,
+            // 24px per row: keep the whole menu, with its open group, on screen.
+            top: Math.max(
+              8,
+              Math.min(
+                menu.y,
+                window.innerHeight -
+                  24 -
+                  24 *
+                    (menu.items.length + (menu.items.find((i) => i.label === menuGroup)?.items?.length ?? 0)),
+              ),
+            ),
+          }}
         >
-          {menu.items.map((it) => (
-            <button
-              key={it.label}
-              className={`block w-full px-3 py-1 text-left text-xs hover:bg-zinc-800 ${
-                it.danger ? "text-red-400" : "text-zinc-200"
-              }`}
-              onClick={() => {
-                setMenu(null);
-                it.action();
-              }}
-            >
-              {it.label}
-            </button>
-          ))}
+          {menu.items
+            .flatMap((it) => [
+              { it, nested: false },
+              ...(it.items && it.label === menuGroup ? it.items.map((sub) => ({ it: sub, nested: true })) : []),
+            ])
+            .map(({ it, nested }) => (
+              <button
+                key={`${nested}${it.label}`}
+                aria-expanded={it.items ? it.label === menuGroup : undefined}
+                className={`flex w-full items-center py-1 pr-3 text-left text-xs hover:bg-zinc-800 ${
+                  nested ? "pl-7" : "pl-3"
+                } ${it.danger ? "text-red-400" : "text-zinc-200"}`}
+                onClick={(e) => {
+                  if (it.items) {
+                    e.stopPropagation(); // a click that reaches the panel closes the menu
+                    setMenuGroup((g) => (g === it.label ? null : it.label));
+                    return;
+                  }
+                  setMenu(null);
+                  it.action?.();
+                }}
+              >
+                <span className="flex-1">{it.label}</span>
+                {it.items && <span className="text-zinc-500">{it.label === menuGroup ? "▾" : "▸"}</span>}
+              </button>
+            ))}
         </div>
       )}
 
@@ -1023,6 +1085,38 @@ export function SchemaTree() {
             const g = genFor;
             setGenFor(null);
             void tree.loadSizes(g.profile.id, g.profile.engine, g.namespace);
+          }}
+        />
+      )}
+      {copyFor && (
+        <CopyTableDialog
+          profileId={copyFor.profile.id}
+          engine={copyFor.profile.engine}
+          namespace={copyFor.namespace}
+          table={copyFor.table}
+          targets={(tree.namespaces[copyFor.profile.id] ?? []).map((n) => n.name)}
+          onClose={() => setCopyFor(null)}
+          onDone={(target) => {
+            const { profile } = copyFor;
+            if (tree.entities[nsKey(profile.id, target)]) {
+              void tree.loadEntities(profile.id, target).catch(showError);
+              void tree.loadSizes(profile.id, profile.engine, target);
+            }
+          }}
+        />
+      )}
+      {maintainFor && (
+        <MaintenanceDialog
+          profileId={maintainFor.profile.id}
+          engine={maintainFor.profile.engine}
+          namespace={maintainFor.namespace}
+          tables={(tree.entities[nsKey(maintainFor.profile.id, maintainFor.namespace)] ?? [])
+            .filter((e) => e.kind === "table")
+            .map((e) => e.name)}
+          onClose={() => {
+            const m = maintainFor;
+            setMaintainFor(null);
+            void tree.loadSizes(m.profile.id, m.profile.engine, m.namespace);
           }}
         />
       )}

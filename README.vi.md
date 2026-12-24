@@ -6,7 +6,7 @@
 
 ![Nền tảng](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![Engine](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![Phiên bản](https://img.shields.io/badge/version-1.2.0-success)
+![Phiên bản](https://img.shields.io/badge/version-1.3.0-success)
 ![Stack](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -44,6 +44,7 @@
 - **Chạy phần bôi đen hoặc cả script** (`Ctrl+Enter`), hoặc chỉ **câu lệnh tại con trỏ** (`Ctrl+Shift+Enter`), với bộ tách câu lệnh tôn trọng từng dialect — kể cả lệnh `DELIMITER` của MySQL cho thân procedure và trigger.
 - **SQL log** — panel liệt kê mọi câu lệnh app gửi đi (thời điểm, thời gian chạy, số dòng, lỗi); lọc được, lưu thành script `.sql`, hoặc mở lại một dòng trong tab truy vấn.
 - **Nhiều tập kết quả** — mỗi câu lệnh trong script trả về một kết quả; duyệt qua các sub‑tab `Result 1…N · Messages`.
+- **Stop** — dừng truy vấn đang chạy ngay trên server.
 - **EXPLAIN** — một cú nhấp bọc câu lệnh hiện tại trong lệnh xem plan phù hợp với engine.
 - **Query profiling** — nút **Profile** mở cây plan trực quan: mỗi bước có thanh nhiệt thể hiện phần chi phí của riêng nó, thời gian đo thật qua `ANALYZE` trên PostgreSQL và MySQL/MariaDB, và cảnh báo khi ước lượng số dòng lệch hơn 10×.
 - **Tăng năng suất** — find & replace, **Format SQL** (`sql-formatter`), lưu ra `.sql` (`Ctrl+S`), và snippet dùng lại được.
@@ -69,21 +70,21 @@
 
 ### Di chuyển dữ liệu
 - **Export** tập kết quả hoặc bảng ra **CSV / JSON / JSON Lines / HTML / Markdown / XML / SQL / Excel (`.xlsx`)** — stream trực tiếp trong Rust, có báo tiến độ và hủy, nên hàng triệu dòng không bao giờ đi qua cầu nối giao diện. SQL có thể viết dạng extended `INSERT`, `INSERT IGNORE`, `REPLACE` / upsert, `UPDATE` hoặc `DELETE` + `INSERT`; các định dạng dạng chữ còn chép thẳng được vào clipboard.
-- **Import CSV** — tự nhận dấu phân cách và encoding (UTF‑8/16, Windows‑125x, Shift_JIS, GBK…), tự ánh xạ cột theo tiêu đề có preview, và nạp nhanh bằng `COPY` của PostgreSQL hoặc INSERT nhiều dòng.
+- **Import CSV** — tự nhận dấu phân cách và encoding (UTF‑8/16, Windows‑125x, Shift_JIS, GBK…), tự ánh xạ cột theo tiêu đề có preview, và nạp nhanh bằng `COPY` của PostgreSQL hoặc INSERT nhiều dòng. Có thể làm rỗng bảng trước, và bỏ qua hoặc ghi đè dòng trùng khoá.
 - **Chạy file SQL** — thực thi file `.sql` theo từng câu lệnh, có tiến độ và tùy chọn dừng‑khi‑lỗi.
 - **Dump & restore** — dump một database (cấu trúc và/hoặc dữ liệu; bảng, view, routine, event, trigger) ra file `.sql`, file nén `.sql.gz` hoặc mỗi object một file, với tuỳ chọn DROP / IF NOT EXISTS, transaction, khoá ngoại và DEFINER; restore chạy script trên một connection.
 - **Data transfer** — sao chép bảng giữa các kết nối, bao gồm chuyển **khác engine** với ánh xạ kiểu tự động.
 - **Sao lưu theo lịch** — các tác vụ dump định kỳ chạy trong ứng dụng khi ứng dụng đang mở.
 
 ### Công cụ schema
-- **Table designer** — quản lý cột, index và khóa ngoại; DDL sinh theo dialect (SQLite phát ra script rebuild đầy đủ khi cần) và luôn được preview trước khi chạy.
+- **Table designer** — quản lý cột, index, khóa ngoại, ràng buộc CHECK và tuỳ chọn bảng, giữ nguyên mọi thuộc tính; DDL sinh theo dialect (SQLite phát ra script rebuild đầy đủ khi cần) và luôn được preview trước khi chạy.
 - **ERD** — sơ đồ quan hệ thực thể tự động bố cục (React Flow + `elkjs`); nhấp đúp một bảng để mở designer, và export ra PNG.
-- **Đối tượng database** — xem và sửa định nghĩa (view/procedure/function/trigger); đổi tên, truncate, drop và nhân bản bảng — tất cả qua hộp thoại preview.
+- **Đối tượng database** — sửa view, procedure, function, trigger và event (bằng form trên MySQL/MariaDB); đổi tên, truncate, drop bảng, hoặc **chép bảng** với phần cấu trúc và dòng tự chọn — tất cả đều preview trước.
 - **Routine & mẫu** — chạy procedure hoặc function qua form nhập tham số; tạo view, procedure, function, trigger hay event mới từ mẫu; **tạo database** kèm character set/collation (MySQL) hoặc encoding/template (PostgreSQL).
 - **Structure Sync** — so sánh hai schema cùng engine (thiếu / thừa / khác biệt) và áp script sinh ra (có thể sửa) lên đích với xác nhận hai bước.
-- **Quản lý người dùng** — liệt kê user/role và grant của họ; sinh câu lệnh `CREATE USER` / `GRANT` vào preview.
+- **Quản lý người dùng** — sửa quyền theo server, database, bảng và cột, thành viên role và giới hạn tài khoản; chép, tạo hoặc xoá tài khoản, có preview câu lệnh.
 - **Công cụ trên cả database** — **tìm text** trong mọi bảng, **sinh dữ liệu test** theo kiểu cột và khoá ngoại, **sửa hàng loạt bảng** (chuyển DB, AUTO_INCREMENT, engine, charset), và **dung lượng object** trên cây cùng trang tổng quan sắp xếp được.
-- **Bảo trì** — chạy các thao tác `ANALYZE` / `OPTIMIZE` / `VACUUM` / `REINDEX` phù hợp với engine.
+- **Bảo trì** — chạy các thao tác `ANALYZE` / `OPTIMIZE` / `VACUUM` / `REINDEX` phù hợp với engine, trên một hoặc nhiều bảng cùng lúc.
 - **Server monitor** — danh sách process trực tiếp có khả năng kill một truy vấn, cùng biến và trạng thái của server.
 
 ### Năng suất & không gian làm việc
@@ -96,7 +97,7 @@
 - **Chia sẻ nhóm** — export cấu hình kết nối không kèm secret, và chuyển cả workspace (tab, mục yêu thích, snippet, lịch sao lưu, dashboard) giữa các máy.
 - **Cập nhật trong ứng dụng** — kiểm tra, tải và cài bản phát hành đã ký ngay tại Settings → Updates. Xem [docs/UPDATES.md](docs/UPDATES.md).
 - **Giao diện sáng & tối**, batch size / giới hạn dòng / cỡ chữ editor điều chỉnh được, và màu kết nối theo từng profile.
-- **Phím tắt** — `Ctrl+Enter` chạy · `Ctrl+Shift+Enter` chạy câu lệnh tại con trỏ · `Ctrl+T` tab truy vấn mới · `Ctrl+W` đóng tab · `Ctrl+K` command palette · `Ctrl+F` tìm trong kết quả · `Ctrl+S` lưu `.sql` · `Delete` trên lưới: set NULL (cell) / đánh dấu xóa (dòng).
+- **Phím tắt** — `Ctrl+Enter` chạy · `Ctrl+Shift+Enter` chạy câu lệnh tại con trỏ · `Ctrl+T` tab truy vấn mới · `Ctrl+W` đóng tab · `Ctrl+K` command palette · `Ctrl+F` tìm trong kết quả · `Ctrl+S` lưu `.sql` · `Delete` trên lưới: set NULL (cell) / đánh dấu xóa (dòng). Phần lớn đổi được trong Settings → Shortcuts.
 - **Trạng thái cửa sổ** được nhớ giữa các lần mở.
 
 ---
@@ -202,7 +203,7 @@ Xem [PLAN.md](PLAN.md) để biết thiết kế kỹ thuật đầy đủ và l
 ## Roadmap & changelog
 
 - **[ROADMAP.vi.md](ROADMAP.vi.md)** — các cột mốc đã phát hành và những gì đang cân nhắc tiếp theo.
-- **[CHANGELOG.vi.md](CHANGELOG.vi.md)** — lịch sử phiên bản (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0).
+- **[CHANGELOG.vi.md](CHANGELOG.vi.md)** — lịch sử phiên bản (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0).
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — cách viết một manifest plugin.
 - **[docs/UPDATES.md](docs/UPDATES.md)** — bật cập nhật trong ứng dụng cho bản build của bạn.
 

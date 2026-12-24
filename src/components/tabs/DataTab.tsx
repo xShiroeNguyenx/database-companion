@@ -24,8 +24,10 @@ import { ResultViewToggle, type ResultView } from "../chart/ResultViewToggle";
 import { ResultGrid } from "../grid/ResultGrid";
 import { ResultMeta } from "../grid/ResultMeta";
 import { btn, btnDanger, btnPrimary, ErrorBanner, Modal } from "../ui";
+import { StopButton } from "../StopButton";
 import { ExportDialog } from "../transfer/ExportDialog";
 import { ImportDialog } from "../transfer/ImportDialog";
+import { BINARY_TYPE, InsertFilesDialog } from "../transfer/InsertFilesDialog";
 
 /** Fully-qualified `db.table` / `schema.table` for the engine. */
 function qualifiedTable(engine: Engine, tab: Tab): string {
@@ -80,7 +82,7 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
 /** Browse + edit one table (Navicat data tab). */
 export function DataTab({ tab }: { tab: Tab }) {
   const profile = useConnections((s) => s.profiles.find((p) => p.id === tab.profileId));
-  const { setLoading, setResult, setError, setEdits } = useResults();
+  const { setLoading, setResult, setFailure, setEdits } = useResults();
   const resultState = useResults((s) => s.byTab[tab.id]);
   const cacheMeta = useTree((s) => s.cacheMeta);
   const [meta, setMeta] = useState<EntityMeta | null>(null);
@@ -89,6 +91,7 @@ export function DataTab({ tab }: { tab: Tab }) {
   const [applyError, setApplyError] = useState<string | null>(null);
   const [showExport, setShowExport] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
   const [where, setWhere] = useState(tab.payload.initialWhere ?? "");
   const [orderBy, setOrderBy] = useState("");
   const [sorts, setSorts] = useState<SortKey[]>([]);
@@ -128,14 +131,17 @@ export function DataTab({ tab }: { tab: Tab }) {
       try {
         let sql = `SELECT COUNT(*) FROM ${qualifiedTable(profile.engine, tab)}`;
         if (whereClause.trim()) sql += ` WHERE ${whereClause.trim()}`;
+        const query_id = crypto.randomUUID();
         const res = await withTimeout(
           ipc.executeQuery(
             profile.id,
             { kind: "Sql", text: sql },
-            { namespace: entity.namespace, batch_size: 1 },
+            { namespace: entity.namespace, batch_size: 1, query_id },
           ),
           5000,
         );
+        // Nobody waits for a slow count any more, so do not leave it running.
+        if (!res) void ipc.cancelQuery(profile.id, query_id).catch(() => {});
         const v = res?.rows[0]?.[0];
         setTotal(v && (v.t === "Int" || v.t === "UInt") ? v.v : null);
       } catch {
@@ -153,7 +159,8 @@ export function DataTab({ tab }: { tab: Tab }) {
       if (!profile || !entity) return;
       const w = override?.where ?? filterRef.current.where;
       const ob = override?.orderBy ?? filterRef.current.orderBy;
-      setLoading(tab.id);
+      const query_id = crypto.randomUUID();
+      setLoading(tab.id, query_id);
       try {
         const m = await ipc.describeEntity(profile.id, entity);
         setMeta(m);
@@ -162,12 +169,12 @@ export function DataTab({ tab }: { tab: Tab }) {
         const result = await ipc.executeQuery(
           profile.id,
           { kind: "Sql", text: sql },
-          { namespace: entity.namespace, batch_size: useSettings.getState().batchSize },
+          { namespace: entity.namespace, batch_size: useSettings.getState().batchSize, query_id },
         );
         setResult(tab.id, result);
         void loadCount(w);
       } catch (e) {
-        setError(tab.id, errorMessage(e));
+        setFailure(tab.id, e);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     },
@@ -307,6 +314,7 @@ export function DataTab({ tab }: { tab: Tab }) {
         <button className={btn} onClick={() => void load()}>
           ⟳ Refresh
         </button>
+        <StopButton tabId={tab.id} profileId={profile.id} />
         {editable && (
           <button className={btn} onClick={addRow}>
             + Row
@@ -318,6 +326,11 @@ export function DataTab({ tab }: { tab: Tab }) {
         {editable && (
           <button className={btn} onClick={() => setShowImport(true)}>
             Import CSV…
+          </button>
+        )}
+        {editable && meta?.columns.some((c) => BINARY_TYPE.test(c.data_type)) && (
+          <button className={btn} onClick={() => setShowFiles(true)} title="One new row per file">
+            Insert files…
           </button>
         )}
         <button
@@ -466,6 +479,17 @@ export function DataTab({ tab }: { tab: Tab }) {
           // Real PK only: a SQLite rowid is not part of `SELECT *`.
           keyColumns={(meta?.columns ?? []).filter((c) => c.is_pk).map((c) => c.name)}
           onClose={() => setShowExport(false)}
+        />
+      )}
+      {showFiles && meta && (
+        <InsertFilesDialog
+          profileId={profile.id}
+          entity={entity}
+          columns={meta.columns}
+          onClose={(inserted) => {
+            setShowFiles(false);
+            if (inserted) void load();
+          }}
         />
       )}
       {showImport && meta && (

@@ -3,7 +3,8 @@ import { ipc } from "../../lib/ipc";
 import { useConnections } from "../../stores/connections";
 import { confirmAction } from "../../stores/settings";
 import { useSettings } from "../../stores/settings";
-import type { DdlPlan, Namespace, NamespacePath, TableDef } from "../../types/db";
+import { adaptForTarget, creationOrder, sameStructure, scriptStatements } from "../../lib/tableDef";
+import type { DdlPlan, Namespace, NamespacePath } from "../../types/db";
 import { errorMessage } from "../../types/db";
 import { btn, btnPrimary, ErrorBanner } from "../ui";
 
@@ -14,6 +15,8 @@ interface DiffRow {
   status: Status;
   /** DDL to make target match source; null when already identical. */
   plan: DdlPlan | null;
+  /** Something the user should know about this table. */
+  note?: string;
 }
 
 const selectCls =
@@ -25,25 +28,6 @@ function nsPathOf(n: Namespace): NamespacePath {
 
 function nsLabel(ns: NamespacePath): string {
   return ns.schema ?? ns.database ?? "(default)";
-}
-
-/** Canonical form for equality: column order preserved, indexes/FKs sorted by name. */
-function canonical(t: TableDef): string {
-  const cols = t.columns.map((c) => ({
-    name: c.name,
-    data_type: c.data_type,
-    nullable: c.nullable,
-    default: c.default ?? null,
-    is_pk: c.is_pk,
-    auto_increment: c.auto_increment,
-  }));
-  const idx = [...t.indexes]
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((i) => ({ columns: i.columns, unique: i.unique }));
-  const fks = [...t.foreign_keys]
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((f) => ({ columns: f.columns, ref_table: f.ref_table, ref_columns: f.ref_columns }));
-  return JSON.stringify({ cols, idx, fks });
 }
 
 const STATUS_META: Record<Status, { label: string; cls: string; actionable: boolean }> = {
@@ -100,7 +84,7 @@ export function SyncTab() {
   };
 
   const compare = async () => {
-    if (!srcId || !dstId || !srcNs || !dstNs) return;
+    if (!srcId || !dstId || !srcNs || !dstNs || !dstProfile) return;
     setBusy(true);
     setError(null);
     setRows(null);
@@ -114,14 +98,19 @@ export function SyncTab() {
       const dstMap = new Map(dstDefs.map((d) => [d.name, d]));
       const srcNames = new Set(srcDefs.map((d) => d.name));
       const diff: DiffRow[] = [];
-      for (const s of srcDefs) {
-        const d = dstMap.get(s.name);
+      // New tables first and in foreign-key order, so the script runs top to bottom.
+      const order = creationOrder(srcDefs);
+      for (const src of [...order.filter((s) => !dstMap.has(s.name)), ...order.filter((s) => dstMap.has(s.name))]) {
+        const name = src.name;
+        const d = dstMap.get(name) ?? null;
+        const s = adaptForTarget(src, d);
         if (!d) {
-          diff.push({ name: s.name, status: "missing", plan: { kind: "Create", namespace: dstNs, table: s } });
-        } else if (canonical(s) !== canonical(d)) {
-          diff.push({ name: s.name, status: "different", plan: { kind: "Alter", namespace: dstNs, from: d, to: s } });
+          const lost = src.warnings.length ? `not copied: ${src.warnings.join("; ")}` : undefined;
+          diff.push({ name, status: "missing", plan: { kind: "Create", namespace: dstNs, table: s }, note: lost });
+        } else if (!sameStructure(dstProfile.engine, s, d)) {
+          diff.push({ name, status: "different", plan: { kind: "Alter", namespace: dstNs, from: d, to: s } });
         } else {
-          diff.push({ name: s.name, status: "same", plan: null });
+          diff.push({ name, status: "same", plan: null });
         }
       }
       for (const d of dstDefs) {
@@ -129,7 +118,6 @@ export function SyncTab() {
           diff.push({ name: d.name, status: "extra", plan: { kind: "Drop", namespace: dstNs, name: d.name } });
         }
       }
-      diff.sort((a, b) => a.name.localeCompare(b.name));
       setRows(diff);
       // Default-select create + alter; NEVER drops (safety).
       setSelected(
@@ -149,13 +137,24 @@ export function SyncTab() {
     try {
       const chosen = rows.filter((r) => r.plan && selected.has(r.name));
       const out: string[] = [];
+      const failed: string[] = [];
       for (const r of chosen) {
-        const stmts = await ipc.generateDdl(dstId, r.plan!);
         out.push(`-- ${r.status.toUpperCase()}: ${r.name}`);
+        if (r.note) out.push(`-- ${r.note.replace(/\s+/g, " ")}`);
+        // One table the engine cannot alter must not hide the script of the others.
+        let stmts: string[];
+        try {
+          stmts = await ipc.generateDdl(dstId, r.plan!);
+        } catch (e) {
+          failed.push(`${r.name}: ${errorMessage(e)}`);
+          out.push(`-- SKIPPED: ${errorMessage(e).replace(/\s+/g, " ")}`, "");
+          continue;
+        }
         for (const s of stmts) out.push(s.trim().endsWith(";") ? s.trim() : `${s.trim()};`);
         out.push("");
       }
       setScript(out.join("\n") || "-- Nothing selected.");
+      if (failed.length) setError(`Left out of the script:\n${failed.join("\n")}`);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -164,20 +163,18 @@ export function SyncTab() {
   };
 
   const apply = async () => {
-    if (!dstId || !script.trim()) return;
+    if (!dstProfile || !script.trim()) return;
     if (!confirmAction(`Apply this script to "${dstProfile?.name}"? It modifies the target schema.`)) return;
     if (!confirmAction(`Confirm again — structure changes on "${dstProfile?.name}" can be destructive and are not automatically reversible.`)) return;
     setBusy(true);
     setError(null);
     setApplied(null);
     try {
-      const statements = script
-        .split("\n")
-        .filter((l) => !l.trim().startsWith("--"))
-        .join("\n")
-        .split(";")
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const statements = scriptStatements(script, dstProfile.engine);
+      if (statements.length === 0) {
+        setError("The script has no statements to run.");
+        return;
+      }
       await ipc.applyDdl(dstId, statements);
       setApplied(`Applied ${statements.length} statement(s) to "${dstProfile?.name}". Re-compare to verify.`);
     } catch (e) {
@@ -296,7 +293,7 @@ export function SyncTab() {
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-auto py-1 text-xs">
-              {rows.map((r) => {
+              {[...rows].sort((a, b) => a.name.localeCompare(b.name)).map((r) => {
                 const meta = STATUS_META[r.status];
                 return (
                   <label
@@ -311,6 +308,11 @@ export function SyncTab() {
                     />
                     <span className={`w-16 shrink-0 ${meta.cls}`}>{meta.label}</span>
                     <span className="truncate">{r.name}</span>
+                    {r.note && (
+                      <span className="shrink-0 text-amber-400" title={r.note}>
+                        ⚠
+                      </span>
+                    )}
                   </label>
                 );
               })}

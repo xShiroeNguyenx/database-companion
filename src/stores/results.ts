@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { ipc } from "../lib/ipc";
 import { useSettings } from "./settings";
 import type { DbValue, QueryResult } from "../types/db";
-import { errorMessage } from "../types/db";
+import { errorMessage, isCancelled } from "../types/db";
 
 /** Pending (unsaved) grid edits for one tab. */
 export interface PendingEdits {
@@ -24,15 +24,22 @@ interface ResultState {
   result: QueryResult | null;
   loading: boolean;
   error: string | null;
+  /** The last run was stopped by the user. */
+  stopped?: boolean;
+  /** Id to pass to `cancelQuery` while loading. */
+  queryId?: string | null;
   edits: PendingEdits;
 }
 
 interface ResultsStore {
   byTab: Record<string, ResultState>;
 
-  setLoading: (tabId: string) => void;
+  /** `queryId` makes the run stoppable. */
+  setLoading: (tabId: string, queryId?: string) => void;
   setResult: (tabId: string, result: QueryResult) => void;
   setError: (tabId: string, error: string) => void;
+  /** A rejected query: a stop by the user is shown as such, anything else as an error. */
+  setFailure: (tabId: string, e: unknown) => void;
   appendRows: (tabId: string, rows: DbValue[][], hasMore: boolean) => void;
   loadMore: (tabId: string) => Promise<void>;
   setEdits: (tabId: string, edits: PendingEdits) => void;
@@ -44,9 +51,18 @@ const empty: ResultState = { result: null, loading: false, error: null, edits: e
 export const useResults = create<ResultsStore>((set, get) => ({
   byTab: {},
 
-  setLoading: (tabId) =>
+  setLoading: (tabId, queryId) =>
     set((s) => ({
-      byTab: { ...s.byTab, [tabId]: { ...(s.byTab[tabId] ?? empty), loading: true, error: null } },
+      byTab: {
+        ...s.byTab,
+        [tabId]: {
+          ...(s.byTab[tabId] ?? empty),
+          loading: true,
+          error: null,
+          stopped: false,
+          queryId: queryId ?? null,
+        },
+      },
     })),
 
   setResult: (tabId, result) =>
@@ -61,6 +77,16 @@ export const useResults = create<ResultsStore>((set, get) => ({
     set((s) => ({
       byTab: { ...s.byTab, [tabId]: { ...(s.byTab[tabId] ?? empty), loading: false, error } },
     })),
+
+  setFailure: (tabId, e) => {
+    if (!isCancelled(e)) return get().setError(tabId, errorMessage(e));
+    set((s) => ({
+      byTab: {
+        ...s.byTab,
+        [tabId]: { ...(s.byTab[tabId] ?? empty), loading: false, error: null, stopped: true },
+      },
+    }));
+  },
 
   appendRows: (tabId, rows, hasMore) =>
     set((s) => {

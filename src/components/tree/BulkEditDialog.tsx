@@ -9,6 +9,7 @@ import type { Engine, NamespacePath } from "../../types/db";
 import { errorMessage } from "../../types/db";
 import { btn, btnDanger, Field, inputCls, Modal } from "../ui";
 import { useMysqlCharsets } from "./ObjectDialogs";
+import { TablePicker } from "./TablePicker";
 
 const OP_LABELS: Record<BulkOp["kind"], string> = {
   move: "Move to another database",
@@ -40,7 +41,6 @@ export function BulkEditDialog({
   const ops = bulkOpsFor(engine);
   const [kind, setKind] = useState<BulkOp["kind"]>(ops[0] ?? "move");
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [filter, setFilter] = useState("");
   const [target, setTarget] = useState("");
   const [autoinc, setAutoinc] = useState("1");
   const [storage, setStorage] = useState("InnoDB");
@@ -67,8 +67,6 @@ export function BulkEditDialog({
   }, [mysql, kind, engines.length, profileId]);
 
   const current = mysql ? namespace.database : namespace.schema;
-  const f = filter.trim().toLowerCase();
-  const visible = tables.filter((t) => !f || t.toLowerCase().includes(f));
 
   const op: BulkOp =
     kind === "move"
@@ -99,55 +97,10 @@ export function BulkEditDialog({
     }
   };
 
-  const toggleAll = (on: boolean) =>
-    setSelected((s) => {
-      const next = new Set(s);
-      for (const t of visible) {
-        if (on) next.add(t);
-        else next.delete(t);
-      }
-      return next;
-    });
-
   return (
     <Modal title={`Bulk table edit · ${current ?? ""}`} wide onClose={() => !busy && onClose()}>
       <div className="flex gap-4">
-        <div className="w-56 shrink-0">
-          <input
-            className={`${inputCls} mb-1`}
-            placeholder="filter tables"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-          <div className="mb-1 flex gap-2 text-[11px] text-zinc-500">
-            <button className="hover:text-zinc-300" onClick={() => toggleAll(true)}>
-              select all
-            </button>
-            <button className="hover:text-zinc-300" onClick={() => toggleAll(false)}>
-              none
-            </button>
-            <span className="ml-auto">{selected.size} selected</span>
-          </div>
-          <div className="h-64 overflow-auto rounded border border-zinc-800 p-1 text-xs">
-            {visible.map((t) => (
-              <label key={t} className="flex items-center gap-1.5 px-1 py-0.5 hover:bg-zinc-800/50">
-                <input
-                  type="checkbox"
-                  checked={selected.has(t)}
-                  onChange={(e) =>
-                    setSelected((s) => {
-                      const next = new Set(s);
-                      if (e.target.checked) next.add(t);
-                      else next.delete(t);
-                      return next;
-                    })
-                  }
-                />
-                <span className="truncate font-mono">{t}</span>
-              </label>
-            ))}
-          </div>
-        </div>
+        <TablePicker tables={tables} selected={selected} onChange={setSelected} disabled={busy} />
         <div className="min-w-0 flex-1">
           <Field label="Change">
             <select className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as BulkOp["kind"])}>

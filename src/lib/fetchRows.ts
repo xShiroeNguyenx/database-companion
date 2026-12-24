@@ -12,7 +12,7 @@ export const cellText = (v: DbValue | undefined): string | null =>
 export async function fetchRows(
   profileId: string,
   sql: string,
-  opts: { namespace?: NamespacePath; batch_size?: number } = {},
+  opts: { namespace?: NamespacePath; batch_size?: number; query_id?: string; full_values?: boolean } = {},
 ): Promise<DbValue[][]> {
   const r = await ipc.executeQuery(profileId, { kind: "Sql", text: sql }, opts);
   if (r.session_id) void ipc.closeSession(r.session_id).catch(() => {});
@@ -22,7 +22,7 @@ export async function fetchRows(
 export async function fetchText(
   profileId: string,
   sql: string,
-  opts: { namespace?: NamespacePath; batch_size?: number } = {},
+  opts: { namespace?: NamespacePath; batch_size?: number; query_id?: string; full_values?: boolean } = {},
 ): Promise<(string | null)[][]> {
   return (await fetchRows(profileId, sql, opts)).map((r) => r.map(cellText));
 }

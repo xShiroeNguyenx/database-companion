@@ -16,7 +16,7 @@ import {
 } from "@glideapps/glide-data-grid";
 import "@glideapps/glide-data-grid/dist/index.css";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { duplicateRowValues, editorKind } from "../../lib/cellEditing";
+import { duplicateRowValues, editorKind, INSERT_LABELS, insertText, type InsertKind } from "../../lib/cellEditing";
 import { makeFormatter, noFormatting } from "../../lib/format";
 import { sortIndicator, toggleSort, type SortKey } from "../../lib/gridSort";
 import { ipc } from "../../lib/ipc";
@@ -36,6 +36,7 @@ import { useTabs } from "../../stores/tabs";
 import type { DbValue, EntityMeta, FkInfo, NamespacePath, QueryResult } from "../../types/db";
 import { displayValue, errorMessage, NULL } from "../../types/db";
 import { CellEditContext, EDITORS, type CellEditContextValue, type EditTarget } from "./CellEditors";
+import { BINARY_TYPE } from "../transfer/InsertFilesDialog";
 import { CellInspector } from "./CellInspector";
 import { FilterPromptDialog, GridContextMenu, HeaderContextMenu, type QuickFilterEntry } from "./GridMenus";
 import { cellTints, gridDarkTheme, gridLightTheme } from "./gridTheme";
@@ -84,7 +85,6 @@ function compareValues(a: DbValue, b: DbValue): number {
   return displayValue(a).localeCompare(displayValue(b), undefined, { numeric: true });
 }
 
-const BINARY_TYPE = /blob|binary|bytea|image|raw/i;
 const MENU_FILTER_OPS: QuickFilterOp[] = ["eq", "ne", "gt", "lt", "contains", "starts", "ends", "null", "notnull"];
 
 export function ResultGrid({
@@ -562,8 +562,9 @@ export function ResultGrid({
     [result, collectRegion, cellValue, mapRow, tableName],
   );
 
-  const setNullRegion = useCallback(
-    (clickCol: number, clickRow: number) => {
+  /** Write into every cell of the region; `valueOf` gets the physical column. */
+  const fillRegion = useCallback(
+    (clickCol: number, clickRow: number, valueOf: (physCol: number) => DbValue) => {
       if (!result || !editable) return;
       const { cols, rows } = collectRegion(clickCol, clickRow);
       const next: PendingEdits = structuredClone(edits);
@@ -571,13 +572,14 @@ export function ResultGrid({
         const phys = mapRow(dr);
         for (const c of cols) {
           const name = result.columns[c].name;
+          const v = valueOf(c);
           if (phys >= result.rows.length) {
             next.inserts[phys - result.rows.length] = {
               ...(next.inserts[phys - result.rows.length] ?? {}),
-              [name]: NULL,
+              [name]: v,
             };
           } else {
-            next.updates[phys] = { ...(next.updates[phys] ?? {}), [name]: NULL };
+            next.updates[phys] = { ...(next.updates[phys] ?? {}), [name]: v };
           }
         }
       }
@@ -586,6 +588,27 @@ export function ResultGrid({
     },
     [result, editable, edits, collectRegion, mapRow, setEdits, tabId],
   );
+
+  /** What the open menu would insert: fixed when it opens, so the preview is what gets written. */
+  const insertPreview = useMemo(() => {
+    const now = new Date();
+    const out = {} as Record<InsertKind, string>;
+    for (const k of Object.keys(INSERT_LABELS) as InsertKind[]) {
+      out[k] = insertText(k, now.getTime(), -now.getTimezoneOffset(), crypto.randomUUID());
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [menu]);
+
+  const insertValue = (kind: InsertKind, clickCol: number, clickRow: number) => {
+    let first = true;
+    fillRegion(clickCol, clickRow, (c) => {
+      // Several cells get a UUID each.
+      const text = kind === "uuid" && !first ? crypto.randomUUID() : insertPreview[kind];
+      first = false;
+      return textToValue(text, typeOf(c));
+    });
+  };
 
   const duplicateRow = useCallback(
     (clickRow: number, withKeys: boolean) => {
@@ -854,7 +877,9 @@ export function ResultGrid({
                 if (menuInfo?.fk && menuInfo.fkWhere) onFollowFk?.(menuInfo.fk, menuInfo.fkWhere);
                 setMenu(null);
               }}
-              onSetNull={() => setNullRegion(menu.col, menu.row)}
+              onSetNull={() => fillRegion(menu.col, menu.row, () => NULL)}
+              insertPreview={insertPreview}
+              onInsertValue={(k) => insertValue(k, menu.col, menu.row)}
               onDuplicate={(withKeys) => duplicateRow(menu.row, withKeys)}
               onLoadFile={() => void loadFileIntoCell(menu.col, menu.row)}
               onDeleteRow={() => deleteRows(menu.row)}

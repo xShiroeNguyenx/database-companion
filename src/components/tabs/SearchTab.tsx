@@ -1,14 +1,14 @@
 // Find text in every table of a namespace: one COUNT(*) per table, results
 // shown as they arrive, stoppable between tables.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { countWhereSql, searchableColumns, searchCondition, type TextMatch } from "../../lib/dbTools";
 import { fetchText } from "../../lib/fetchRows";
 import { ipc } from "../../lib/ipc";
 import { useConnections } from "../../stores/connections";
 import { useTabs, type Tab } from "../../stores/tabs";
 import { useTree } from "../../stores/tree";
-import { errorMessage } from "../../types/db";
+import { errorMessage, isCancelled } from "../../types/db";
 import { btn, btnPrimary, inputCls } from "../ui";
 
 interface Hit {
@@ -33,13 +33,16 @@ export function SearchTab({ tab }: { tab: Tab }) {
   const [failures, setFailures] = useState<{ table: string; message: string }[]>([]);
   const [searched, setSearched] = useState<string | null>(null);
   const stop = useRef(false);
+  const queryId = useRef<string | null>(null);
+  const profileId = profile?.id;
 
-  useEffect(
-    () => () => {
-      stop.current = true;
-    },
-    [],
-  );
+  /** Stop after this table, and stop the query that is searching it. */
+  const halt = useCallback(() => {
+    stop.current = true;
+    if (profileId && queryId.current) void ipc.cancelQuery(profileId, queryId.current).catch(() => {});
+  }, [profileId]);
+
+  useEffect(() => halt, [halt]);
 
   if (!profile) return <div className="p-4 text-xs text-zinc-500">Connection not found.</div>;
   const engine = profile.engine;
@@ -69,7 +72,11 @@ export function SearchTab({ tab }: { tab: Tab }) {
           const meta = await ipc.describeEntity(profile.id, { namespace: ns, name: table });
           const where = searchCondition(engine, meta.columns, text, opts);
           if (where) {
-            const rows = await fetchText(profile.id, countWhereSql(engine, ns, table, where), { namespace: ns });
+            queryId.current = crypto.randomUUID();
+            const rows = await fetchText(profile.id, countWhereSql(engine, ns, table, where), {
+              namespace: ns,
+              query_id: queryId.current,
+            });
             const count = Number(rows[0]?.[0] ?? 0);
             if (count > 0) {
               const columns = searchableColumns(meta.columns, opts).length;
@@ -77,6 +84,7 @@ export function SearchTab({ tab }: { tab: Tab }) {
             }
           }
         } catch (e) {
+          if (isCancelled(e)) break;
           setFailures((f) => [...f, { table, message: errorMessage(e) }]);
         }
         done++;
@@ -138,7 +146,7 @@ export function SearchTab({ tab }: { tab: Tab }) {
           onChange={(e) => setTableFilter(e.target.value)}
         />
         {running ? (
-          <button className={btn} onClick={() => (stop.current = true)}>
+          <button className={btn} onClick={halt}>
             Stop
           </button>
         ) : (

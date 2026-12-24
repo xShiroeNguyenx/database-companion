@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,61 @@ const SESSION_TTL: Duration = Duration::from_secs(600);
 
 type RowResult = Result<Vec<DbValue>, AppError>;
 
+/// How to reach the statement a running query is on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CancelTarget {
+    /// Server connection/process id: cancelled from another connection.
+    Backend(i64),
+    /// In-process (SQLite): the driver polls `QueryToken::is_cancelled`.
+    Local,
+}
+
+/// One cancellable query. The UI picks the id; the driver fills in the target
+/// once it has a connection. A cancel that arrives earlier, while the query
+/// still waits for a free connection, takes effect without one.
+#[derive(Debug, Default)]
+pub struct QueryToken {
+    cancelled: AtomicBool,
+    target: std::sync::Mutex<Option<CancelTarget>>,
+    notify: tokio::sync::Notify,
+}
+
+impl QueryToken {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn set_target(&self, t: Option<CancelTarget>) {
+        if let Ok(mut slot) = self.target.lock() {
+            *slot = t;
+        }
+    }
+
+    pub fn target(&self) -> Option<CancelTarget> {
+        self.target.lock().ok().and_then(|t| *t)
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_one();
+    }
+
+    /// Resolves once `cancel` was called.
+    pub async fn wait(&self) {
+        while !self.is_cancelled() {
+            self.notify.notified().await;
+        }
+    }
+
+    pub fn check(&self) -> Result<(), AppError> {
+        if self.is_cancelled() {
+            Err(AppError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// An open server-side cursor. Drivers spawn a tokio task that pulls rows
 /// from the engine, converts them to `DbValue`, and pushes them through a
 /// bounded channel — so the engine stream never needs a `'static` lifetime
@@ -26,6 +82,8 @@ pub struct QuerySession {
 
 pub struct SessionRegistry {
     sessions: DashMap<String, Arc<QuerySession>>,
+    /// Queries whose first page has not arrived yet, by UI-chosen id.
+    running: DashMap<String, Arc<QueryToken>>,
 }
 
 impl Default for SessionRegistry {
@@ -36,7 +94,21 @@ impl Default for SessionRegistry {
 
 impl SessionRegistry {
     pub fn new() -> Self {
-        Self { sessions: DashMap::new() }
+        Self { sessions: DashMap::new(), running: DashMap::new() }
+    }
+
+    pub fn start_query(&self, id: &str) -> Arc<QueryToken> {
+        let token = Arc::new(QueryToken::default());
+        self.running.insert(id.to_string(), token.clone());
+        token
+    }
+
+    pub fn end_query(&self, id: &str) {
+        self.running.remove(id);
+    }
+
+    pub fn running_query(&self, id: &str) -> Option<Arc<QueryToken>> {
+        self.running.get(id).map(|t| t.value().clone())
     }
 
     /// Register a producer task's channel; returns the session id.

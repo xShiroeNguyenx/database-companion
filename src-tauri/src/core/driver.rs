@@ -2,8 +2,9 @@ use async_trait::async_trait;
 use serde::Serialize;
 
 use crate::core::query::{
+    OnDuplicate,
     AppliedChanges, DdlPlan, Entity, EntityMeta, EntityPath, ExecOpts, Namespace, NamespacePath,
-    QueryInput, QueryResult, RowChange,
+    ProgramSession, QueryInput, QueryResult, RowChange, TableDef,
 };
 use crate::core::session::SessionRegistry;
 use crate::error::AppError;
@@ -54,6 +55,12 @@ pub trait Connection: Send + Sync {
     /// Columns+indexes+FKs | inferred fields+indexes | key type+TTL.
     async fn describe(&self, entity: &EntityPath) -> Result<EntityMeta, AppError>;
 
+    /// Everything about a table that DDL can state, for the designer,
+    /// structure sync and table copies.
+    async fn table_def(&self, entity: &EntityPath) -> Result<TableDef, AppError> {
+        Ok(crate::core::query::table_def_from_meta(&entity.name, &self.describe(entity).await?))
+    }
+
     async fn execute(
         &self,
         q: QueryInput,
@@ -76,6 +83,20 @@ pub trait Connection: Send + Sync {
     async fn generate_ddl(&self, plan: &DdlPlan) -> Result<Vec<String>, AppError> {
         let _ = plan;
         Err(AppError::Unsupported("DDL".into()))
+    }
+
+    /// Create or replace a view, routine, trigger or event (MySQL family).
+    /// When a statement fails after an earlier one took effect, `restore` puts
+    /// the old object back; the error says how that went.
+    async fn save_object(
+        &self,
+        namespace: &NamespacePath,
+        session: ProgramSession,
+        statements: Vec<String>,
+        restore: Option<String>,
+    ) -> Result<(), AppError> {
+        let _ = (namespace, session, statements, restore);
+        Err(AppError::Unsupported("saving database objects".into()))
     }
 
     /// Execute previously generated DDL statements.
@@ -132,6 +153,14 @@ pub trait Connection: Send + Sync {
         Err(AppError::Unsupported("kill process".into()))
     }
 
+    /// Stop the statement a server connection is running, keeping the
+    /// connection. Must not wait for a free pooled connection: the queries
+    /// being cancelled may be holding all of them.
+    async fn cancel_backend(&self, id: i64) -> Result<(), AppError> {
+        let _ = id;
+        Err(AppError::Unsupported("stopping a running query".into()))
+    }
+
     /// Server configuration / status as name/value rows.
     async fn server_info(&self) -> Result<QueryResult, AppError> {
         Err(AppError::Unsupported("server info".into()))
@@ -177,14 +206,16 @@ pub trait Connection: Send + Sync {
 
     /// Fast import of text values (`None` = NULL) into `columns` of a table:
     /// PostgreSQL `COPY … FROM STDIN`, others multi-row INSERT with bound
-    /// parameters in one transaction. Returns the rows written.
+    /// parameters in one transaction. Returns the rows written; with `on_dup`
+    /// other than `Fail`, the rows handled (engines count skipped ones differently).
     async fn bulk_insert_text(
         &self,
         entity: &EntityPath,
         columns: &[String],
         rows: Vec<Vec<Option<String>>>,
+        on_dup: &OnDuplicate,
     ) -> Result<u64, AppError> {
-        let _ = (entity, columns, rows);
+        let _ = (entity, columns, rows, on_dup);
         Err(AppError::Unsupported("bulk import".into()))
     }
 

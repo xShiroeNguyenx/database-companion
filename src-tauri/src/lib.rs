@@ -82,6 +82,18 @@ async fn read_binary_file(path: String) -> Result<crate::core::value::DbValue, A
     })
 }
 
+/// Append finished statements to today's SQL log file (opt-in setting).
+/// Returns the folder, so the UI can say where the files are.
+#[tauri::command]
+async fn append_sql_log(app: tauri::AppHandle, text: String, keep_days: u32) -> Result<String, AppError> {
+    let data_dir = app.path().app_data_dir().map_err(|e| AppError::Internal(e.to_string()))?;
+    let dir = storage::sql_log::dir(&data_dir);
+    if !text.is_empty() {
+        storage::sql_log::append(&dir, chrono::Local::now().date_naive(), &text, keep_days).await?;
+    }
+    Ok(dir.to_string_lossy().into_owned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -127,6 +139,7 @@ pub fn run() {
             app_info,
             read_text_file,
             save_text_file,
+            append_sql_log,
             save_binary_file,
             read_binary_file,
             commands::connections::profiles_list,
@@ -148,6 +161,7 @@ pub fn run() {
             commands::schema::table_ops_preview,
             commands::schema::scan_keys,
             commands::query::execute_query,
+            commands::query::cancel_query,
             commands::query::fetch_more,
             commands::query::close_session,
             commands::rows::preview_row_changes,
@@ -155,6 +169,8 @@ pub fn run() {
             commands::rows::read_cell,
             commands::ddl::generate_ddl,
             commands::ddl::apply_ddl,
+            commands::ddl::save_object,
+            commands::ddl::table_def,
             commands::ddl::erd_schema,
             commands::ddl::snapshot_table_defs,
             commands::transfer::export_query,

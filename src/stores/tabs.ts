@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { EntityPath, NamespacePath, TableDef } from "../types/db";
+import { activeAfterClose } from "../lib/tabs";
 import { useConnections } from "./connections";
 
 export type TabKind =
@@ -52,6 +53,9 @@ interface TabsStore {
   activeId: string | null;
   open: (tab: Omit<Tab, "id"> & { id?: string }) => string;
   close: (id: string) => void;
+  closeMany: (ids: string[]) => void;
+  /** Activate the tab `delta` places along, wrapping around. */
+  step: (delta: number) => void;
   setActive: (id: string) => void;
   update: (id: string, patch: Partial<TabPayload>) => void;
   rename: (id: string, title: string) => void;
@@ -121,17 +125,24 @@ export const useTabs = create<TabsStore>((set, get) => ({
     return id;
   },
 
-  close: (id) => {
+  close: (id) => get().closeMany([id]),
+
+  closeMany: (ids) =>
     set((s) => {
-      const idx = s.tabs.findIndex((t) => t.id === id);
-      const tabs = s.tabs.filter((t) => t.id !== id);
-      let activeId = s.activeId;
-      if (activeId === id) {
-        activeId = tabs[Math.min(idx, tabs.length - 1)]?.id ?? null;
-      }
-      return { tabs, activeId };
-    });
-  },
+      const closed = new Set(ids);
+      return {
+        tabs: s.tabs.filter((t) => !closed.has(t.id)),
+        activeId: activeAfterClose(s.tabs.map((t) => t.id), s.activeId, closed),
+      };
+    }),
+
+  step: (delta) =>
+    set((s) => {
+      const n = s.tabs.length;
+      if (n === 0) return s;
+      const at = s.tabs.findIndex((t) => t.id === s.activeId);
+      return { activeId: s.tabs[(at + delta + n) % n].id };
+    }),
 
   setActive: (id) => set({ activeId: id }),
 

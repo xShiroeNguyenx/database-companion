@@ -53,7 +53,7 @@ async fn sqlite_vertical_slice() {
     let r = drv
         .execute(
             QueryInput::Sql { text: "SELECT * FROM t ORDER BY id".into() },
-            ExecOpts { namespace: None, batch_size: 2 },
+            ExecOpts { namespace: None, batch_size: 2, ..Default::default() },
             &sessions,
         )
         .await
@@ -104,9 +104,10 @@ async fn sqlite_vertical_slice() {
         default: None,
         is_pk: false,
         auto_increment: false,
+        ..Default::default()
     });
     let stmts = drv
-        .generate_ddl(&DdlPlan::Alter { namespace: NamespacePath::default(), from, to })
+        .generate_ddl(&DdlPlan::Alter { namespace: NamespacePath::default(), from: Box::new(from), to: Box::new(to) })
         .await
         .unwrap();
     assert!(stmts.iter().any(|s| s.contains("ADD COLUMN")));
@@ -211,8 +212,7 @@ async fn full_values_scope_returns_untruncated() {
     assert!(matches!(preview.rows[0][0], DbValue::TextPreview(_, 10_000)));
 }
 
-/// `snapshot_table_defs` builds each `TableDef` via `table_def_from_meta`;
-/// verify that mapping captures columns, PK and indexes for the sync diff.
+/// The fallback for engines without their own `table_def`.
 #[tokio::test]
 async fn table_def_from_meta_captures_structure() {
     let dir = std::env::temp_dir().join(format!("dbc-snap-{}", std::process::id()));
@@ -247,25 +247,7 @@ async fn table_def_of(
     drv: &SqliteDriver,
     name: &str,
 ) -> database_companion_lib::core::query::TableDef {
-    let meta = drv.describe(&entity(name)).await.unwrap();
-    database_companion_lib::core::query::TableDef {
-        name: name.into(),
-        columns: meta
-            .columns
-            .iter()
-            .map(|c| database_companion_lib::core::query::ColumnDef {
-                name: c.name.clone(),
-                original_name: Some(c.name.clone()),
-                data_type: c.data_type.clone(),
-                nullable: c.nullable,
-                default: c.default.clone(),
-                is_pk: c.is_pk,
-                auto_increment: false,
-            })
-            .collect(),
-        indexes: vec![],
-        foreign_keys: vec![],
-    }
+    drv.table_def(&entity(name)).await.unwrap()
 }
 
 /// A complete binary value (e.g. loaded from a file into the grid) is written

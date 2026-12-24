@@ -4,6 +4,7 @@ use sqlx::{Row, Sqlite, SqlitePool, TypeInfo, ValueRef};
 
 use crate::core::driver::{Capabilities, Connection, ScriptOutcome};
 use crate::core::query::{
+    OnDuplicate,
     AppliedChanges, ColumnInfo, DdlPlan, Entity, EntityMeta, EntityPath, ExecOpts, FkInfo,
     IndexInfo, Namespace, NamespacePath, QueryInput, QueryResult, RowChange, TableDef,
 };
@@ -11,9 +12,12 @@ use crate::core::session::SessionRegistry;
 use crate::core::value::DbValue;
 use crate::error::AppError;
 
+use super::ddl_gen::{sqlite_alter, sqlite_create};
+use super::ddl_parse::{parse_create_table, parse_sqlite_index};
 use super::sql_common::{
+    on_duplicate_sql,
     bulk_rows_per_statement, multi_insert_sql,
-    build_row_change_sql, build_select_cell, complete_bytes, create_table_sql, Dialect,
+    build_row_change_sql, build_select_cell, complete_bytes, Dialect,
     MAX_CELL_BYTES,
 };
 use super::sql_exec::{apply_session_setup, preflight_session_setup, run_script, run_statements_isolated};
@@ -299,6 +303,57 @@ impl Connection for SqliteDriver {
         Ok(EntityMeta { columns, indexes, foreign_keys: fk_map.into_values().collect(), info })
     }
 
+    async fn table_def(&self, entity: &EntityPath) -> Result<TableDef, AppError> {
+        let ns = &entity.namespace;
+        let master = Self::master(ns);
+        let sql: String =
+            sqlx::query_scalar(&format!("SELECT sql FROM {master} WHERE type = 'table' AND name = ?1"))
+                .bind(&entity.name)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or_else(|| AppError::Query(format!("no table '{}'", entity.name)))?;
+
+        // The PRAGMA is the authority on what the columns are; when the text
+        // was read differently, say so rather than work from a wrong model.
+        let names: Vec<String> = sqlx::query(&Self::pragma(ns, "table_xinfo", &entity.name))
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .filter(|r| r.get::<i64, _>("hidden") != 1)
+            .map(|r| r.get("name"))
+            .collect();
+        let mut def = match parse_create_table(&sql, Dialect::Sqlite) {
+            Some(d) if d.columns.iter().map(|c| &c.name).eq(names.iter()) => d,
+            _ => {
+                let mut d = crate::core::query::table_def_from_meta(&entity.name, &self.describe(entity).await?);
+                d.indexes.clear();
+                d.warnings.push("a definition this app cannot read".into());
+                d
+            }
+        };
+        def.name = entity.name.clone();
+
+        let objects = sqlx::query(&format!(
+            "SELECT type, sql FROM {master} \
+             WHERE lower(tbl_name) = lower(?1) AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY rowid"
+        ))
+        .bind(&entity.name)
+        .fetch_all(&self.pool)
+        .await?;
+        for r in &objects {
+            let text: String = r.get(1);
+            if r.get::<String, _>(0) == "trigger" {
+                def.triggers.push(text);
+            } else {
+                match parse_sqlite_index(&text) {
+                    Some(ix) => def.indexes.push(ix),
+                    None => def.warnings.push(text),
+                }
+            }
+        }
+        Ok(def)
+    }
+
     async fn execute(
         &self,
         q: QueryInput,
@@ -409,24 +464,7 @@ impl Connection for SqliteDriver {
 
     async fn generate_ddl(&self, plan: &DdlPlan) -> Result<Vec<String>, AppError> {
         match plan {
-            DdlPlan::Create { namespace, table } => {
-                let target = Self::qualified(&EntityPath { namespace: namespace.clone(), name: table.name.clone() });
-                let mut stmts = create_table_sql(Dialect::Sqlite, &target, table);
-                if let Some(s) = Self::schema_of(namespace) {
-                    // SQLite: an index names its schema; its table stays unqualified.
-                    for (st, ix) in stmts.iter_mut().skip(1).zip(&table.indexes) {
-                        let cols = ix.columns.iter().map(|c| Self::q(c)).collect::<Vec<_>>().join(", ");
-                        *st = format!(
-                            "CREATE {}INDEX {}.{} ON {} ({cols})",
-                            if ix.unique { "UNIQUE " } else { "" },
-                            Self::q(s),
-                            Self::q(&ix.name),
-                            Self::q(&table.name)
-                        );
-                    }
-                }
-                Ok(stmts)
-            }
+            DdlPlan::Create { namespace, table } => sqlite_create(Self::schema_of(namespace), table),
             DdlPlan::Drop { namespace, name } => Ok(vec![format!(
                 "DROP TABLE {}",
                 Self::qualified(&EntityPath { namespace: namespace.clone(), name: name.clone() })
@@ -434,7 +472,7 @@ impl Connection for SqliteDriver {
             DdlPlan::Alter { namespace, .. } if Self::schema_of(namespace).is_some() => Err(AppError::Unsupported(
                 "altering a table of an attached database in the designer (use SQL instead)".into(),
             )),
-            DdlPlan::Alter { from, to, .. } => Ok(sqlite_alter(from, to)),
+            DdlPlan::Alter { from, to, .. } => sqlite_alter(from, to),
         }
     }
 
@@ -443,7 +481,11 @@ impl Connection for SqliteDriver {
         let mut conn = self.pool.acquire().await?;
         for stmt in &statements {
             if let Err(e) = (&mut *conn).execute(stmt.as_str()).await {
-                let _ = (&mut *conn).execute("ROLLBACK").await;
+                // A rebuild switches these off for its connection; undo that
+                // too, or the pool would hand out one that ignores foreign keys.
+                for undo in ["ROLLBACK", "PRAGMA legacy_alter_table=off", "PRAGMA foreign_keys=on"] {
+                    let _ = (&mut *conn).execute(undo).await;
+                }
                 return Err(e.into());
             }
         }
@@ -464,13 +506,15 @@ impl Connection for SqliteDriver {
         entity: &EntityPath,
         columns: &[String],
         rows: Vec<Vec<Option<String>>>,
+        on_dup: &OnDuplicate,
     ) -> Result<u64, AppError> {
+        let tail = on_duplicate_sql(Dialect::Sqlite, columns, on_dup)?;
         let table = Self::qualified(entity);
         let per = bulk_rows_per_statement(columns.len(), 32_766);
         let mut tx = self.pool.begin().await?;
         let mut total = 0u64;
         for chunk in rows.chunks(per) {
-            let sql = multi_insert_sql(Dialect::Sqlite, &table, columns, chunk.len());
+            let sql = multi_insert_sql(Dialect::Sqlite, &table, columns, chunk.len()) + &tail;
             let mut q = sqlx::query(&sql);
             for row in chunk {
                 for i in 0..columns.len() {
@@ -480,153 +524,10 @@ impl Connection for SqliteDriver {
             total += q.execute(&mut *tx).await?.rows_affected();
         }
         tx.commit().await?;
-        Ok(total)
+        Ok(if *on_dup == OnDuplicate::Fail { total } else { rows.len() as u64 })
     }
 
     async fn close(&self) {
         self.pool.close().await;
-    }
-}
-
-/// SQLite ALTER strategy: simple cases map to ALTER TABLE; anything touching
-/// column types/nullability/defaults/PK/FKs requires the documented
-/// create-new → copy → drop → rename rebuild dance.
-fn sqlite_alter(from: &TableDef, to: &TableDef) -> Vec<String> {
-    let q = |s: &str| Dialect::Sqlite.quote_ident(s);
-
-    let needs_rebuild = {
-        let from_cols: std::collections::HashMap<&str, _> =
-            from.columns.iter().map(|c| (c.name.as_str(), c)).collect();
-        let mut rebuild = false;
-        for col in &to.columns {
-            if let Some(orig) = col.original_name.as_deref().or(Some(col.name.as_str())) {
-                if let Some(old) = from_cols.get(orig) {
-                    if old.data_type != col.data_type
-                        || old.nullable != col.nullable
-                        || old.default != col.default
-                        || old.is_pk != col.is_pk
-                    {
-                        rebuild = true;
-                    }
-                }
-            }
-        }
-        let from_pk: Vec<_> = from.columns.iter().filter(|c| c.is_pk).map(|c| &c.name).collect();
-        let to_pk: Vec<_> = to.columns.iter().filter(|c| c.is_pk).map(|c| &c.name).collect();
-        rebuild
-            || from_pk.len() != to_pk.len()
-            || from.foreign_keys.len() != to.foreign_keys.len()
-    };
-
-    if !needs_rebuild {
-        let mut stmts = Vec::new();
-        if from.name != to.name {
-            stmts.push(format!("ALTER TABLE {} RENAME TO {}", q(&from.name), q(&to.name)));
-        }
-        let table = q(&to.name);
-        let to_names: std::collections::HashSet<&str> = to
-            .columns
-            .iter()
-            .map(|c| c.original_name.as_deref().unwrap_or(c.name.as_str()))
-            .collect();
-        for old in &from.columns {
-            if !to_names.contains(old.name.as_str()) {
-                stmts.push(format!("ALTER TABLE {table} DROP COLUMN {}", q(&old.name)));
-            }
-        }
-        for col in &to.columns {
-            match col.original_name.as_deref() {
-                None => {
-                    let mut line =
-                        format!("ALTER TABLE {table} ADD COLUMN {} {}", q(&col.name), col.data_type);
-                    if !col.nullable {
-                        line.push_str(" NOT NULL DEFAULT ''");
-                    }
-                    if let Some(d) = &col.default {
-                        if !d.is_empty() {
-                            line.push_str(&format!(" DEFAULT {d}"));
-                        }
-                    }
-                    stmts.push(line);
-                }
-                Some(orig) if orig != col.name => {
-                    stmts.push(format!(
-                        "ALTER TABLE {table} RENAME COLUMN {} TO {}",
-                        q(orig),
-                        q(&col.name)
-                    ));
-                }
-                _ => {}
-            }
-        }
-        // Index diff.
-        index_diff(&mut stmts, from, to, &table);
-        return stmts;
-    }
-
-    // Full rebuild.
-    let tmp = format!("__new_{}", to.name);
-    let mut stmts = vec!["PRAGMA foreign_keys=off".to_string(), "BEGIN".to_string()];
-    let mut create = create_table_sql(Dialect::Sqlite, &q(&tmp), to);
-    let create_indexes = create.split_off(1);
-    stmts.extend(create);
-
-    // Copy data: only columns that exist in both (via original_name mapping).
-    let pairs: Vec<(String, String)> = to
-        .columns
-        .iter()
-        .filter_map(|c| {
-            let orig = c.original_name.as_deref().unwrap_or(&c.name);
-            from.columns
-                .iter()
-                .find(|f| f.name == orig)
-                .map(|f| (c.name.clone(), f.name.clone()))
-        })
-        .collect();
-    if !pairs.is_empty() {
-        stmts.push(format!(
-            "INSERT INTO {} ({}) SELECT {} FROM {}",
-            q(&tmp),
-            pairs.iter().map(|(n, _)| q(n)).collect::<Vec<_>>().join(", "),
-            pairs.iter().map(|(_, o)| q(o)).collect::<Vec<_>>().join(", "),
-            q(&from.name)
-        ));
-    }
-    stmts.push(format!("DROP TABLE {}", q(&from.name)));
-    stmts.push(format!("ALTER TABLE {} RENAME TO {}", q(&tmp), q(&to.name)));
-    stmts.extend(create_indexes);
-    stmts.push("COMMIT".to_string());
-    stmts.push("PRAGMA foreign_keys=on".to_string());
-    stmts
-}
-
-fn index_diff(stmts: &mut Vec<String>, from: &TableDef, to: &TableDef, table: &str) {
-    let q = |s: &str| Dialect::Sqlite.quote_ident(s);
-    let from_ix: std::collections::HashMap<&str, _> =
-        from.indexes.iter().map(|i| (i.name.as_str(), i)).collect();
-    let to_ix: std::collections::HashMap<&str, _> =
-        to.indexes.iter().map(|i| (i.name.as_str(), i)).collect();
-    for name in from_ix.keys() {
-        if !to_ix.contains_key(name) {
-            stmts.push(format!("DROP INDEX {}", q(name)));
-        }
-    }
-    for ix in &to.indexes {
-        let changed = from_ix
-            .get(ix.name.as_str())
-            .map(|old| old.columns != ix.columns || old.unique != ix.unique)
-            .unwrap_or(true);
-        if changed {
-            if from_ix.contains_key(ix.name.as_str()) {
-                stmts.push(format!("DROP INDEX {}", q(&ix.name)));
-            }
-            stmts.push(format!(
-                "CREATE {}INDEX {} ON {} ({})",
-                if ix.unique { "UNIQUE " } else { "" },
-                q(&ix.name),
-                table,
-                ix.columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ")
-            ));
-        }
     }
 }

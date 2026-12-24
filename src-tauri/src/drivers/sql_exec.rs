@@ -3,6 +3,7 @@
 //! / `SET search_path` stick); the final row-returning statement is streamed
 //! through a `SessionRegistry` channel for pagination.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use futures::StreamExt;
@@ -10,11 +11,74 @@ use sqlx::{Column, Database, Either, Executor, IntoArguments, Pool, Row, TypeInf
 use tokio::sync::oneshot;
 
 use crate::core::query::{ColumnMeta, ExecOpts, QueryResult, StaticResult};
-use crate::core::session::{row_channel, SessionRegistry};
+use crate::core::session::{row_channel, CancelTarget, QueryToken, SessionRegistry};
 use crate::core::value::DbValue;
 use crate::error::AppError;
 
 use super::sql_common::{returns_rows, split_statements, Dialect};
+
+/// Lets a running query on `conn` be stopped through a `QueryToken`.
+pub trait Cancellable: Database {
+    fn arm<'a>(
+        conn: &'a mut Self::Connection,
+        token: &'a Arc<QueryToken>,
+    ) -> futures::future::BoxFuture<'a, Result<(), sqlx::Error>>;
+}
+
+impl Cancellable for sqlx::MySql {
+    fn arm<'a>(
+        conn: &'a mut Self::Connection,
+        token: &'a Arc<QueryToken>,
+    ) -> futures::future::BoxFuture<'a, Result<(), sqlx::Error>> {
+        Box::pin(async move {
+            let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()").fetch_one(conn).await?;
+            token.set_target(Some(CancelTarget::Backend(id as i64)));
+            Ok(())
+        })
+    }
+}
+
+impl Cancellable for sqlx::Postgres {
+    fn arm<'a>(
+        conn: &'a mut Self::Connection,
+        token: &'a Arc<QueryToken>,
+    ) -> futures::future::BoxFuture<'a, Result<(), sqlx::Error>> {
+        Box::pin(async move {
+            let id: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(conn).await?;
+            token.set_target(Some(CancelTarget::Backend(id as i64)));
+            Ok(())
+        })
+    }
+}
+
+impl Cancellable for sqlx::Sqlite {
+    fn arm<'a>(
+        conn: &'a mut Self::Connection,
+        token: &'a Arc<QueryToken>,
+    ) -> futures::future::BoxFuture<'a, Result<(), sqlx::Error>> {
+        Box::pin(async move {
+            token.set_target(Some(CancelTarget::Local));
+            // Weak: once the query is over the handler stops nothing, so the
+            // pooled connection can go on to other work with it still set.
+            let weak = Arc::downgrade(token);
+            conn.lock_handle().await?.set_progress_handler(2_000, move || {
+                !weak.upgrade().is_some_and(|t| t.target().is_some() && t.is_cancelled())
+            });
+            Ok(())
+        })
+    }
+}
+
+/// Clears the target when the query is over, whichever way it ends, so a late
+/// cancel cannot hit the next statement on the same connection.
+struct Disarm(Option<Arc<QueryToken>>);
+impl Drop for Disarm {
+    fn drop(&mut self) {
+        if let Some(t) = &self.0 {
+            t.set_target(None);
+        }
+    }
+}
 
 pub type DecodeFn<DB> = fn(&<DB as Database>::Row) -> Result<Vec<DbValue>, AppError>;
 pub type AffectedFn<DB> = fn(&<DB as Database>::QueryResult) -> u64;
@@ -32,7 +96,34 @@ pub async fn run_script<DB>(
     affected_of: AffectedFn<DB>,
 ) -> Result<QueryResult, AppError>
 where
-    DB: Database,
+    DB: Cancellable,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    for<'q> DB::Arguments<'q>: IntoArguments<'q, DB>,
+{
+    let _disarm = Disarm(opts.token.clone());
+    let res =
+        run_script_inner(pool, dialect, script, opts, sessions, init_sql, decode, affected_of).await;
+    match (&opts.token, res) {
+        // Each server words an interrupted statement differently.
+        (Some(t), Err(_)) if t.is_cancelled() => Err(AppError::Cancelled),
+        (_, r) => r,
+    }
+}
+
+#[allow(deprecated)]
+#[allow(clippy::too_many_arguments)]
+async fn run_script_inner<DB>(
+    pool: &Pool<DB>,
+    dialect: Dialect,
+    script: &str,
+    opts: &ExecOpts,
+    sessions: &SessionRegistry,
+    init_sql: Option<String>,
+    decode: DecodeFn<DB>,
+    affected_of: AffectedFn<DB>,
+) -> Result<QueryResult, AppError>
+where
+    DB: Cancellable,
     for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
     for<'q> DB::Arguments<'q>: IntoArguments<'q, DB>,
 {
@@ -46,7 +137,17 @@ where
     // sends those over the TEXT protocol (no prepare), which matters for
     // MySQL: USE/LOCK TABLES/RENAME are rejected by the prepared protocol
     // (error 1295 ER_UNSUPPORTED_PS).
-    let mut conn = pool.acquire().await?;
+    let mut conn = match &opts.token {
+        Some(t) => tokio::select! {
+            c = pool.acquire() => c?,
+            _ = t.wait() => return Err(AppError::Cancelled),
+        },
+        None => pool.acquire().await?,
+    };
+    if let Some(t) = &opts.token {
+        DB::arm(&mut conn, t).await?;
+        t.check()?;
+    }
     if let Some(init) = &init_sql {
         (&mut *conn).execute(init.as_str()).await?;
     }
@@ -75,6 +176,10 @@ where
             let n = affected_of(&res);
             total_affected += n;
             messages.push(format!("statement {}: {} row(s) affected", i + 1, n));
+        }
+        // MySQL ends an interrupted SLEEP() without an error; stop anyway.
+        if let Some(t) = &opts.token {
+            t.check()?;
         }
     }
 

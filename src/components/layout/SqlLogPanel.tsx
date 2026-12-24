@@ -3,6 +3,7 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { ipc } from "../../lib/ipc";
 import { clockTime, filterLog, logToScript } from "../../lib/sqlLog";
 import { useConnections } from "../../stores/connections";
+import { useSettings } from "../../stores/settings";
 import { useSqlLog } from "../../stores/sqlLog";
 import { useTabs } from "../../stores/tabs";
 import { errorMessage } from "../../types/db";
@@ -16,6 +17,8 @@ export function SqlLogPanel() {
   const setOpen = useSqlLog((s) => s.setOpen);
   const profiles = useConnections((s) => s.profiles);
   const openTab = useTabs((s) => s.open);
+  const logToFile = useSettings((s) => s.logToFile);
+  const fileError = useSqlLog((s) => s.fileError);
   const [filter, setFilter] = useState("");
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
@@ -71,6 +74,14 @@ export function SqlLogPanel() {
           <input type="checkbox" checked={errorsOnly} onChange={(e) => setErrorsOnly(e.target.checked)} />
           errors only
         </label>
+        {logToFile && (
+          <span
+            className={`truncate text-[11px] ${fileError ? "text-red-400" : "text-zinc-600"}`}
+            title={fileError ?? "Settings → General"}
+          >
+            {fileError ? `Log file not written: ${fileError}` : "also written to file"}
+          </span>
+        )}
         {notice && <span className="truncate text-[11px] text-emerald-400">{notice}</span>}
         <span className="flex-1" />
         <button className={toolBtn} onClick={copyAll} disabled={shown.length === 0}>
@@ -97,7 +108,7 @@ export function SqlLogPanel() {
         {shown.length === 0 && (
           <div className="p-3 font-sans text-zinc-600">
             {entries.length === 0
-              ? "Statements the app sends to a server appear here. The log is kept in memory only."
+              ? "Statements the app sends to a server appear here."
               : "No entries match the filter."}
           </div>
         )}

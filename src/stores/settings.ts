@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { keysOf, type ShortcutId, type ShortcutMap } from "../lib/shortcuts";
 
 export type ThemeMode = "dark" | "light";
 export type AiProvider = "claude" | "gemini";
@@ -23,6 +24,14 @@ export interface Settings {
   geminiApiKey: string;
   /** Gemini model id. */
   geminiModel: string;
+  /** Wrap long lines in the SQL editor. */
+  wordWrap: boolean;
+  /** Also write the SQL log to daily files in the app's data folder. */
+  logToFile: boolean;
+  /** Days the log files are kept. */
+  logKeepDays: number;
+  /** Keyboard shortcuts that differ from the defaults. */
+  shortcuts: ShortcutMap;
 }
 
 const DEFAULTS: Settings = {
@@ -35,6 +44,10 @@ const DEFAULTS: Settings = {
   aiModel: "claude-opus-4-8",
   geminiApiKey: "",
   geminiModel: "gemini-2.5-flash",
+  wordWrap: false,
+  logToFile: false,
+  logKeepDays: 30,
+  shortcuts: {},
 };
 
 const STORAGE_KEY = "dbc.settings";
@@ -63,6 +76,10 @@ function persist(s: Settings) {
         aiModel: s.aiModel,
         geminiApiKey: s.geminiApiKey,
         geminiModel: s.geminiModel,
+        wordWrap: s.wordWrap,
+        logToFile: s.logToFile,
+        logKeepDays: s.logKeepDays,
+        shortcuts: s.shortcuts,
       }),
     );
   } catch {
@@ -97,6 +114,12 @@ export const useSettings = create<SettingsStore>((set) => ({
       return { ...DEFAULTS };
     }),
 }));
+
+/** The keys of a shortcut now, for labels and tooltips: ` (Ctrl+T)`, or nothing when it is off. */
+export function useKeyHint(id: ShortcutId): string {
+  const keys = useSettings((s) => keysOf(s.shortcuts, id));
+  return keys ? ` (${keys})` : "";
+}
 
 /**
  * Confirm a destructive action, honouring the "confirm dialogs" setting.

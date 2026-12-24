@@ -1,417 +1,264 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { cellText, fetchRows } from "../../lib/fetchRows";
 import { ipc } from "../../lib/ipc";
+import { emptyTable, forEditing, tableProblems } from "../../lib/tableDef";
 import { useConnections } from "../../stores/connections";
+import { confirmAction } from "../../stores/settings";
 import { useTabs, type Tab } from "../../stores/tabs";
-import type { ColumnDef, DdlPlan, FkDef, IndexDef, TableDef } from "../../types/db";
+import { nsKey, useTree } from "../../stores/tree";
+import type { DdlPlan, TableDef } from "../../types/db";
 import { errorMessage } from "../../types/db";
-import { btn, btnDanger, btnPrimary, ErrorBanner, inputCls, Modal } from "../ui";
+import { ColumnsEditor } from "../designer/ColumnsEditor";
+import { CheckEditor, FkEditor, IndexEditor } from "../designer/KeysEditors";
+import { OptionsEditor } from "../designer/OptionsEditor";
+import { useMysqlCharsets } from "../tree/ObjectDialogs";
+import { btn, btnDanger, btnPrimary, ErrorBanner, inputCls, Modal, Spinner } from "../ui";
 
-const TYPE_SUGGESTIONS: Record<string, string[]> = {
-  sqlite: ["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC"],
-  mysql: ["INT", "BIGINT", "VARCHAR(255)", "TEXT", "DATETIME", "DECIMAL(10,2)", "TINYINT(1)", "JSON"],
-  mariadb: ["INT", "BIGINT", "VARCHAR(255)", "TEXT", "DATETIME", "DECIMAL(10,2)", "TINYINT(1)", "JSON"],
-  postgres: ["integer", "bigint", "text", "varchar(255)", "timestamp", "numeric(10,2)", "boolean", "jsonb", "uuid"],
-};
+type Section = "columns" | "indexes" | "fks" | "checks" | "options";
 
-function emptyColumn(): ColumnDef {
-  return {
-    name: "",
-    original_name: null,
-    data_type: "",
-    nullable: true,
-    default: null,
-    is_pk: false,
-    auto_increment: false,
-  };
-}
-
-/** Table designer: columns / indexes / FKs with generated-DDL preview. */
+/** Table designer: every part of a table, with the generated DDL shown before it runs. */
 export function DesignerTab({ tab }: { tab: Tab }) {
   const profile = useConnections((s) => s.profiles.find((p) => p.id === tab.profileId));
   const close = useTabs((s) => s.close);
   const [original, setOriginal] = useState<TableDef | null>(null);
-  const [def, setDef] = useState<TableDef>({ name: "", columns: [emptyColumn()], indexes: [], foreign_keys: [] });
-  const [section, setSection] = useState<"columns" | "indexes" | "fks">("columns");
+  const [def, setDef] = useState<TableDef>(emptyTable);
+  const [section, setSection] = useState<Section>("columns");
   const [preview, setPreview] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  const [storageEngines, setStorageEngines] = useState<string[]>([]);
+  const [pgCollations, setPgCollations] = useState<string[]>([]);
 
   const namespace = tab.payload.namespace ?? tab.payload.entity?.namespace ?? {};
-  const existingEntity = tab.payload.entity;
+  const entity = tab.payload.entity;
+  const profileId = profile?.id;
+  const engine = profile?.engine;
+  const mysql = engine === "mysql" || engine === "mariadb";
+  const { charsets, collations } = useMysqlCharsets(profileId ?? "", mysql && !!profileId);
+  const entities = useTree((s) => (profileId ? s.entities[nsKey(profileId, namespace)] : undefined));
+  const tables = useMemo(() => (entities ?? []).filter((e) => e.kind === "table").map((e) => e.name), [entities]);
 
   // Load an existing table into the designer.
   useEffect(() => {
-    if (!profile || !existingEntity) return;
+    if (!profileId || !entity) return;
+    let stale = false;
     setLoading(true);
     ipc
-      .describeEntity(profile.id, existingEntity)
-      .then((meta) => {
-        const loaded: TableDef = {
-          name: existingEntity.name,
-          columns: meta.columns.map((c) => ({
-            name: c.name,
-            original_name: c.name,
-            data_type: c.data_type,
-            nullable: c.nullable,
-            default: c.default,
-            is_pk: c.is_pk,
-            auto_increment: (c.extra ?? "").toLowerCase().includes("auto_increment"),
-          })),
-          indexes: meta.indexes.map((i) => ({ name: i.name, columns: i.columns, unique: i.unique })),
-          foreign_keys: meta.foreign_keys.map((f) => ({
-            name: f.name,
-            columns: f.columns,
-            ref_table: f.ref_table,
-            ref_columns: f.ref_columns,
-            on_delete: null,
-            on_update: null,
-          })),
-        };
-        setOriginal(structuredClone(loaded));
-        setDef(loaded);
+      .tableDef(profileId, entity)
+      .then((loaded) => {
+        if (stale) return;
+        const editable = forEditing(loaded);
+        setOriginal(editable);
+        setDef(editable);
+        setLoadedOnce(true);
       })
-      .catch((e) => setError(errorMessage(e)))
-      .finally(() => setLoading(false));
-  }, [profile, existingEntity]);
+      .catch((e) => !stale && setError(errorMessage(e)))
+      .finally(() => !stale && setLoading(false));
+    return () => {
+      stale = true;
+    };
+  }, [profileId, entity]);
 
-  if (!profile) return null;
-  const types = TYPE_SUGGESTIONS[profile.engine] ?? [];
+  // Suggestions only: without them the fields still accept typed values.
+  useEffect(() => {
+    if (!profileId) return;
+    let stale = false;
+    if (mysql) {
+      fetchRows(profileId, "SHOW ENGINES", { batch_size: 100 })
+        .then((rows) => {
+          const names = rows
+            .filter((r) => /^(yes|default)$/i.test(cellText(r[1]) ?? ""))
+            .map((r) => cellText(r[0]) ?? "")
+            .filter(Boolean);
+          if (!stale) setStorageEngines(names.sort());
+        })
+        .catch(() => {});
+    } else if (engine === "postgres") {
+      fetchRows(profileId, "SELECT DISTINCT collname::text FROM pg_collation ORDER BY 1", { batch_size: 5000 })
+        .then((rows) => !stale && setPgCollations(rows.map((r) => cellText(r[0]) ?? "").filter(Boolean)))
+        .catch(() => {});
+    }
+    return () => {
+      stale = true;
+    };
+  }, [profileId, engine, mysql]);
+
+  if (!profile || !engine) return null;
+  if (loading) return <Spinner />;
+  // Never offer an empty form for a table that could not be read.
+  if (entity && !loadedOnce) return error ? <ErrorBanner message={error} /> : <Spinner />;
 
   const generate = async () => {
     setError(null);
+    setNotice(null);
+    const problems = tableProblems(def);
+    if (problems.length) {
+      setError(problems.join("\n"));
+      return;
+    }
+    setBusy(true);
     try {
       const plan: DdlPlan = original
         ? { kind: "Alter", namespace, from: original, to: def }
         : { kind: "Create", namespace, table: def };
       const stmts = await ipc.generateDdl(profile.id, plan);
-      if (stmts.length === 0) {
-        setError("No changes.");
-        return;
-      }
-      setPreview(stmts);
+      if (stmts.length === 0) setNotice("Nothing has changed.");
+      else setPreview(stmts);
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      setBusy(false);
     }
   };
 
   const apply = async () => {
     if (!preview) return;
+    setBusy(true);
     try {
       await ipc.applyDdl(profile.id, preview);
       setPreview(null);
+      void useTree.getState().loadEntities(profile.id, namespace).catch(() => {});
       close(tab.id);
     } catch (e) {
       setPreview(null);
       setError(errorMessage(e));
+    } finally {
+      setBusy(false);
     }
   };
 
-  const setCol = (i: number, patch: Partial<ColumnDef>) =>
-    setDef((d) => ({
-      ...d,
-      columns: d.columns.map((c, j) => (j === i ? { ...c, ...patch } : c)),
-    }));
+  const sections: { id: Section; label: string; count?: number }[] = [
+    { id: "columns", label: "Columns", count: def.columns.length },
+    { id: "indexes", label: "Indexes", count: def.indexes.length },
+    { id: "fks", label: "Foreign keys", count: def.foreign_keys.length },
+    { id: "checks", label: "Checks", count: def.checks.length },
+    { id: "options", label: "Options" },
+  ];
+  const listId = `designer-${tab.id}`;
+  const columnNames = def.columns.map((c) => c.name).filter(Boolean);
+  const changed = original ? def !== original : true;
 
   return (
     <div className="flex h-full flex-col p-3">
-      <div className="mb-3 flex items-center gap-3">
-        <label className="text-xs text-zinc-400">Table name</label>
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <label className="text-xs text-zinc-400" htmlFor={`${listId}-name`}>
+          Table name
+        </label>
         <input
+          id={`${listId}-name`}
           className={`${inputCls} max-w-60`}
           value={def.name}
           onChange={(e) => setDef((d) => ({ ...d, name: e.target.value }))}
         />
         <div className="flex rounded border border-zinc-700 text-xs">
-          {(["columns", "indexes", "fks"] as const).map((s) => (
+          {sections.map((s) => (
             <button
-              key={s}
-              className={`px-3 py-1 ${section === s ? "bg-sky-800 text-white" : "text-zinc-400 hover:bg-zinc-800"}`}
-              onClick={() => setSection(s)}
+              key={s.id}
+              className={`px-3 py-1 ${section === s.id ? "bg-sky-800 text-white" : "text-zinc-400 hover:bg-zinc-800"}`}
+              onClick={() => setSection(s.id)}
             >
-              {s === "fks" ? "Foreign keys" : s}
+              {s.label}
+              {s.count ? <span className="ml-1 opacity-60">{s.count}</span> : null}
             </button>
           ))}
         </div>
-        <button className={btnPrimary} onClick={() => void generate()} disabled={loading || !def.name}>
-          Generate SQL…
+        <button className={btnPrimary} onClick={() => void generate()} disabled={busy || !changed}>
+          {busy ? "Working…" : "Review SQL…"}
         </button>
+        {original && (
+          <button
+            className={btn}
+            disabled={!changed}
+            onClick={() => {
+              if (!confirmAction("Discard the changes made in this designer?")) return;
+              setDef(original);
+              setError(null);
+              setNotice(null);
+            }}
+          >
+            Discard changes
+          </button>
+        )}
+        {notice && <span className="text-xs text-zinc-400">{notice}</span>}
       </div>
 
       {error && <ErrorBanner message={error} />}
+      {def.warnings.length > 0 && (
+        <div className="mb-2 rounded border border-amber-900 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
+          The designer cannot show or change these parts of the table: {def.warnings.join("; ")}
+          {engine === "sqlite" ? ". Changes that need SQLite to rebuild the table are refused." : "."}
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 overflow-auto rounded border border-zinc-800">
         {section === "columns" && (
-          <table className="w-full text-xs">
-            <thead className="sticky top-0 bg-zinc-950 text-zinc-400">
-              <tr>
-                <th className="px-2 py-1.5 text-left">Name</th>
-                <th className="px-2 py-1.5 text-left">Type</th>
-                <th className="px-2 py-1.5">Nullable</th>
-                <th className="px-2 py-1.5">PK</th>
-                <th className="px-2 py-1.5">Auto inc</th>
-                <th className="px-2 py-1.5 text-left">Default</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {def.columns.map((c, i) => (
-                <tr key={i} className="border-t border-zinc-800/60">
-                  <td className="px-2 py-1">
-                    <input
-                      className={inputCls}
-                      value={c.name}
-                      onChange={(e) => setCol(i, { name: e.target.value })}
-                    />
-                  </td>
-                  <td className="px-2 py-1">
-                    <input
-                      className={inputCls}
-                      value={c.data_type}
-                      list={`types-${tab.id}`}
-                      onChange={(e) => setCol(i, { data_type: e.target.value })}
-                    />
-                  </td>
-                  <td className="px-2 py-1 text-center">
-                    <input
-                      type="checkbox"
-                      checked={c.nullable}
-                      onChange={(e) => setCol(i, { nullable: e.target.checked })}
-                    />
-                  </td>
-                  <td className="px-2 py-1 text-center">
-                    <input
-                      type="checkbox"
-                      checked={c.is_pk}
-                      onChange={(e) => setCol(i, { is_pk: e.target.checked, nullable: e.target.checked ? false : c.nullable })}
-                    />
-                  </td>
-                  <td className="px-2 py-1 text-center">
-                    <input
-                      type="checkbox"
-                      checked={c.auto_increment}
-                      onChange={(e) => setCol(i, { auto_increment: e.target.checked })}
-                    />
-                  </td>
-                  <td className="px-2 py-1">
-                    <input
-                      className={inputCls}
-                      value={c.default ?? ""}
-                      placeholder="(none)"
-                      onChange={(e) => setCol(i, { default: e.target.value || null })}
-                    />
-                  </td>
-                  <td className="px-1 text-center">
-                    <button
-                      className="px-1.5 text-red-400 hover:text-red-300"
-                      onClick={() =>
-                        setDef((d) => ({ ...d, columns: d.columns.filter((_, j) => j !== i) }))
-                      }
-                    >
-                      ✕
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ColumnsEditor
+            def={def}
+            engine={engine}
+            existing={!!original}
+            collations={mysql ? collations.map((c) => c.name) : engine === "sqlite" ? ["BINARY", "NOCASE", "RTRIM"] : pgCollations}
+            listId={listId}
+            onError={setError}
+            onChange={setDef}
+          />
         )}
-
         {section === "indexes" && (
           <IndexEditor
+            engine={engine}
             indexes={def.indexes}
-            columns={def.columns.map((c) => c.name)}
+            columns={columnNames}
             onChange={(indexes) => setDef((d) => ({ ...d, indexes }))}
           />
         )}
-
         {section === "fks" && (
           <FkEditor
+            engine={engine}
             fks={def.foreign_keys}
-            columns={def.columns.map((c) => c.name)}
+            columns={columnNames}
+            tables={tables}
+            listId={listId}
             onChange={(foreign_keys) => setDef((d) => ({ ...d, foreign_keys }))}
           />
         )}
-      </div>
-
-      <datalist id={`types-${tab.id}`}>
-        {types.map((t) => (
-          <option key={t} value={t} />
-        ))}
-      </datalist>
-
-      <div className="mt-2">
-        {section === "columns" && (
-          <button
-            className={btn}
-            onClick={() => setDef((d) => ({ ...d, columns: [...d.columns, emptyColumn()] }))}
-          >
-            + Column
-          </button>
+        {section === "checks" && (
+          <CheckEditor checks={def.checks} onChange={(checks) => setDef((d) => ({ ...d, checks }))} />
+        )}
+        {section === "options" && (
+          <OptionsEditor
+            engine={engine}
+            options={def.options}
+            existing={!!original}
+            storageEngines={storageEngines}
+            charsets={charsets}
+            collations={collations}
+            onChange={(options) => setDef((d) => ({ ...d, options }))}
+          />
         )}
       </div>
 
       {preview && (
-        <Modal title="Generated DDL" wide onClose={() => setPreview(null)}>
-          <pre className="max-h-[55vh] overflow-auto rounded bg-zinc-950 p-3 font-mono text-xs text-zinc-300">
+        <Modal title="Review SQL" wide onClose={() => !busy && setPreview(null)}>
+          <p className="mb-2 text-xs text-zinc-400">
+            {mysql && preview.length > 1
+              ? "These statements run in order. MySQL cannot undo the earlier ones if a later one fails."
+              : "These statements run in order:"}
+          </p>
+          <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap rounded bg-zinc-950 p-3 font-mono text-xs text-zinc-300">
             {preview.join(";\n\n")}
           </pre>
           <div className="mt-3 flex justify-end gap-2">
-            <button className={btn} onClick={() => setPreview(null)}>
+            <button className={btn} disabled={busy} onClick={() => setPreview(null)}>
               Cancel
             </button>
-            <button className={btnDanger} onClick={() => void apply()}>
-              Execute
+            <button className={btnDanger} disabled={busy} onClick={() => void apply()}>
+              {busy ? "Running…" : "Execute"}
             </button>
           </div>
         </Modal>
       )}
-    </div>
-  );
-}
-
-function IndexEditor({
-  indexes,
-  columns,
-  onChange,
-}: {
-  indexes: IndexDef[];
-  columns: string[];
-  onChange: (i: IndexDef[]) => void;
-}) {
-  return (
-    <div className="p-2">
-      {indexes.map((ix, i) => (
-        <div key={i} className="mb-2 flex items-center gap-2 text-xs">
-          <input
-            className={`${inputCls} w-44`}
-            value={ix.name}
-            placeholder="index name"
-            onChange={(e) =>
-              onChange(indexes.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))
-            }
-          />
-          <input
-            className={inputCls}
-            value={ix.columns.join(", ")}
-            placeholder="col1, col2"
-            onChange={(e) =>
-              onChange(
-                indexes.map((x, j) =>
-                  j === i
-                    ? { ...x, columns: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) }
-                    : x,
-                ),
-              )
-            }
-          />
-          <label className="flex items-center gap-1 text-zinc-400">
-            <input
-              type="checkbox"
-              checked={ix.unique}
-              onChange={(e) =>
-                onChange(indexes.map((x, j) => (j === i ? { ...x, unique: e.target.checked } : x)))
-              }
-            />
-            unique
-          </label>
-          <button
-            className="text-red-400"
-            onClick={() => onChange(indexes.filter((_, j) => j !== i))}
-          >
-            ✕
-          </button>
-        </div>
-      ))}
-      <button
-        className={btn}
-        onClick={() =>
-          onChange([...indexes, { name: `idx_${indexes.length + 1}`, columns: columns.slice(0, 1), unique: false }])
-        }
-      >
-        + Index
-      </button>
-    </div>
-  );
-}
-
-function FkEditor({
-  fks,
-  columns,
-  onChange,
-}: {
-  fks: FkDef[];
-  columns: string[];
-  onChange: (f: FkDef[]) => void;
-}) {
-  const set = (i: number, patch: Partial<FkDef>) =>
-    onChange(fks.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-  return (
-    <div className="p-2">
-      {fks.map((fk, i) => (
-        <div key={i} className="mb-2 flex flex-wrap items-center gap-2 text-xs">
-          <input
-            className={`${inputCls} w-36`}
-            value={fk.name}
-            placeholder="fk name"
-            onChange={(e) => set(i, { name: e.target.value })}
-          />
-          <input
-            className={`${inputCls} w-32`}
-            value={fk.columns.join(",")}
-            placeholder="columns"
-            onChange={(e) =>
-              set(i, { columns: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })
-            }
-          />
-          <span className="text-zinc-500">→</span>
-          <input
-            className={`${inputCls} w-32`}
-            value={fk.ref_table}
-            placeholder="ref table"
-            onChange={(e) => set(i, { ref_table: e.target.value })}
-          />
-          <input
-            className={`${inputCls} w-32`}
-            value={fk.ref_columns.join(",")}
-            placeholder="ref columns"
-            onChange={(e) =>
-              set(i, { ref_columns: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })
-            }
-          />
-          <select
-            className={`${inputCls} w-36`}
-            value={fk.on_delete ?? ""}
-            onChange={(e) => set(i, { on_delete: e.target.value || null })}
-          >
-            <option value="">ON DELETE…</option>
-            <option>CASCADE</option>
-            <option>SET NULL</option>
-            <option>RESTRICT</option>
-            <option>NO ACTION</option>
-          </select>
-          <button className="text-red-400" onClick={() => onChange(fks.filter((_, j) => j !== i))}>
-            ✕
-          </button>
-        </div>
-      ))}
-      <button
-        className={btn}
-        onClick={() =>
-          onChange([
-            ...fks,
-            {
-              name: `fk_${fks.length + 1}`,
-              columns: columns.slice(0, 1),
-              ref_table: "",
-              ref_columns: ["id"],
-              on_delete: null,
-              on_update: null,
-            },
-          ])
-        }
-      >
-        + Foreign key
-      </button>
     </div>
   );
 }

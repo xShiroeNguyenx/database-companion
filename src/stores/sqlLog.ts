@@ -1,9 +1,14 @@
+import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
-import { appendCapped, type SqlLogEntry } from "../lib/sqlLog";
+import { appendCapped, clipSql, logToScript, maskSecrets, type SqlLogEntry } from "../lib/sqlLog";
+import { useConnections } from "./connections";
+import { useSettings } from "./settings";
 
 interface SqlLogStore {
   entries: SqlLogEntry[];
   open: boolean;
+  /** Why the log file could not be written, while that lasts. */
+  fileError: string | null;
   add: (e: Omit<SqlLogEntry, "id">) => void;
   clear: () => void;
   setOpen: (open: boolean) => void;
@@ -11,14 +16,50 @@ interface SqlLogStore {
 
 let nextId = 1;
 
-/** In-memory only: the log can hold data values, so it is never written to disk. */
+/** Kept in memory; it can hold data values, so it goes to disk only when the user asks for that. */
 export const useSqlLog = create<SqlLogStore>((set) => ({
   entries: [],
   open: false,
-  add: (e) => set((s) => ({ entries: appendCapped(s.entries, { ...e, id: nextId++ }) })),
+  fileError: null,
+  add: (e) => {
+    const entry = { ...e, sql: clipSql(e.sql), id: nextId++ };
+    set((s) => ({ entries: appendCapped(s.entries, entry) }));
+    if (useSettings.getState().logToFile) {
+      pending = appendCapped(pending, entry);
+      timer ??= setTimeout(() => void writeFile(), 2000);
+    }
+  },
   clear: () => set({ entries: [] }),
   setOpen: (open) => set({ open }),
 }));
+
+// ---- Log file: entries are collected and written every two seconds ----------------
+
+let pending: SqlLogEntry[] = [];
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+async function writeFile() {
+  timer = null;
+  const batch = pending;
+  pending = [];
+  if (batch.length === 0) return;
+  const { profiles } = useConnections.getState();
+  const text = logToScript(
+    batch.map((e) => ({ ...e, sql: maskSecrets(e.sql) })),
+    (id) => profiles.find((p) => p.id === id)?.name ?? "-",
+  );
+  try {
+    await invoke("append_sql_log", { text: `${text}\n\n`, keepDays: useSettings.getState().logKeepDays });
+    useSqlLog.setState({ fileError: null });
+  } catch (e) {
+    // Kept for the next write; the panel says that the file is behind.
+    pending = [...batch, ...pending].slice(-1000);
+    const message = (e as { message?: string })?.message ?? String(e);
+    useSqlLog.setState({ fileError: message });
+  }
+}
+
+if (typeof window !== "undefined") window.addEventListener("beforeunload", () => void writeFile());
 
 /**
  * Run `call`, recording `sql` with its duration and outcome. `rowsOf` reads

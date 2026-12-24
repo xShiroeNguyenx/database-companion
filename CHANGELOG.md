@@ -6,6 +6,38 @@ All notable changes to Database Companion are documented here. The format is bas
 
 ---
 
+## [1.3.0] — 2026-12-24
+
+A complete table designer and user rights, forms for views and routines, and a way to stop a running query. It also fixes table changes that silently lost column attributes.
+
+### Added
+- **Stop a running query** — *■ Stop* in query, table and search tabs ends the query on the server, not just in the window. A row count that takes longer than five seconds is now ended on the server too.
+- **Complete table designer** — comments, character set and collation, `ON UPDATE`, generated columns, column order, primary-key order, index types and prefix lengths, foreign keys into another database or schema, CHECK constraints, and table options (engine, charset, comment, AUTO_INCREMENT, row format). Parts of a table the designer cannot represent are listed.
+- **User rights** — *User management* edits rights per server, database/schema, table and column, role membership, account limits and attributes, and can copy or drop an account. The GRANT/REVOKE statements are shown before they run.
+- **Edit views, routines, triggers and events** — MySQL/MariaDB objects open in a form (definer, parameters, security, schedule…), also for new ones. They keep the SQL mode and time zone they were created with; where MySQL has to drop an object to change it, the old version is put back if creating the new one fails. PostgreSQL and SQLite definitions are edited as text and applied in one transaction.
+- **Copy table…** replaces *Duplicate…*: choose indexes, foreign keys, CHECK constraints, rows (with a WHERE condition) and the target database or schema. The statements are shown first, and copying rows can be stopped.
+- **CSV import** — empty the table first, and choose what happens to a row whose key already exists: stop, keep the existing row, or overwrite it.
+- **Maintain tables…** — run ANALYZE, OPTIMIZE, CHECK, REPAIR, VACUUM or REINDEX over many tables with a result per table.
+- **Insert files…** — one new row per file into a binary column, with the file name in another column if you like.
+- **Generate SQL** — right-click a table for a SELECT, INSERT, UPDATE or DELETE with its columns filled in.
+- **Insert value** — right-click cells to write the current date and time, a date, a time, a UUID or a Unix timestamp.
+- **Tabs** — rename (double-click), close others, to the left, to the right or all.
+- **SQL editor** — code folding and optional line wrapping.
+- **Keyboard shortcuts** can be changed or switched off in Settings → *Shortcuts*; Ctrl+PageUp / Ctrl+PageDown switch tabs.
+- **SQL log to a file** — off by default; one file per day, kept for as many days as you choose. Passwords in account statements are masked, other values are not.
+
+### Fixed
+- **Changing a table no longer loses attributes.** On MySQL/MariaDB, editing a column in the designer dropped its comment, character set, collation, `ON UPDATE` and generated expression; SQLite rebuilds dropped CHECK constraints, triggers and more; *Structure Sync* did not notice such differences.
+- MySQL/MariaDB connections no longer change the server's SQL mode: `||` means what the server says it means, and routines created from the app no longer keep a different mode.
+- Opening a MySQL routine whose text the account may not read showed its SQL mode instead of its definition; it now says so.
+- Data transfer and dumps keep identity values, binary columns and generated columns intact.
+
+### Changed
+- The context menus of the schema tree group *New object*, *Generate SQL* and *Maintain*.
+- Statements longer than 100,000 characters are cut in the SQL log.
+
+---
+
 ## [1.2.0] — 2026-12-24
 
 Grid, data-editing, query-workflow, connection and server-admin features that HeidiSQL users rely on daily (roadmap M6, parts 1–5).
@@ -148,6 +180,7 @@ Initial core release: a working multi‑engine database client.
 
 ---
 
+[1.3.0]: #130--2026-12-24
 [1.2.0]: #120--2026-12-24
 [1.1.0]: #110--2026-08-30
 [1.0.0]: #100--2026-07-12

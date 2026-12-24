@@ -9,6 +9,9 @@ import {
   searchCondition,
   searchableColumns,
   sizeTotals,
+  maintenanceOps,
+  maintenanceOutcome,
+  statementTemplate,
 } from "./dbTools";
 
 const col = (name: string, data_type: string): ColumnInfo => ({
@@ -117,5 +120,53 @@ describe("bulk table edits", () => {
   it("refuses what the engine cannot do", () => {
     expect(bulkTableStatements("postgres", { schema: "s" }, ["a"], { kind: "engine", engine: "InnoDB" })).toHaveProperty("error");
     expect(bulkTableStatements("mysql", ns, [], { kind: "engine", engine: "InnoDB" })).toHaveProperty("error");
+  });
+});
+
+describe("maintenance", () => {
+  it("takes a reported error for one, although the statement succeeded", () => {
+    expect(maintenanceOutcome([["d.t", "check", "status", "OK"]])).toEqual({ ok: true, text: "OK" });
+    expect(maintenanceOutcome([["d.t", "check", "Error", "Table 'd.t' doesn't exist"]]).ok).toBe(false);
+    expect(maintenanceOutcome([])).toEqual({ ok: true, text: "OK" });
+  });
+
+  it("addresses the attached database", () => {
+    expect(maintenanceOps("sqlite", { database: "aux1" }, "t").map((o) => o.sql)).toEqual([
+      'ANALYZE "aux1"."t"',
+      'REINDEX "aux1"."t"',
+      'VACUUM "aux1"',
+    ]);
+  });
+});
+
+describe("statementTemplate", () => {
+  const col = (name: string, data_type: string, over = {}) => ({
+    name, data_type, nullable: false, default: null, is_pk: false, extra: null, ...over,
+  });
+  const cols = [
+    col("id", "int", { is_pk: true, extra: "auto_increment" }),
+    col("name", "varchar(20)"),
+    col("note", "text", { nullable: true }),
+    col("twice", "int", { extra: "STORED GENERATED" }),
+  ];
+  const ns = { database: "shop" };
+
+  it("leaves out what the database fills in", () => {
+    expect(statementTemplate("mysql", ns, "t", cols, "INSERT")).toBe(
+      "INSERT INTO `shop`.`t`\n  (`name`, `note`)\nVALUES\n  ('', NULL);",
+    );
+    expect(statementTemplate("mysql", ns, "t", cols, "UPDATE")).toBe(
+      "UPDATE `shop`.`t`\nSET\n  `name` = '',\n  `note` = NULL\nWHERE `id` = 0;",
+    );
+  });
+
+  it("cannot be run by accident on a table without a key", () => {
+    const noKey = cols.slice(1);
+    expect(statementTemplate("mysql", ns, "t", noKey, "DELETE")).toBe("DELETE FROM `shop`.`t`\nWHERE /* condition */;");
+  });
+
+  it("asks for keys the database does not number", () => {
+    expect(statementTemplate("postgres", {}, "t", [col("code", "text", { is_pk: true })], "INSERT")).toContain('("code")');
+    expect(statementTemplate("sqlite", {}, "t", [col("id", "INTEGER", { is_pk: true }), cols[1]], "INSERT")).not.toContain('"id"');
   });
 });

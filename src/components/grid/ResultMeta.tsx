@@ -15,6 +15,13 @@ export function ResultMeta({ tabId, total, countPending }: Props) {
   if (!state) return null;
   if (state.loading && !state.result) return <Spinner />;
   if (state.error) return <ErrorBanner message={state.error} />;
+  if (state.stopped) {
+    return (
+      <div className="border-t border-zinc-800 bg-zinc-950 px-3 py-1 text-[11px] text-amber-400">
+        Query stopped.{state.result ? " The rows shown are from the previous run." : ""}
+      </div>
+    );
+  }
   const r = state.result;
   if (!r) return null;
 

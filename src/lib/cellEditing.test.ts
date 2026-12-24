@@ -10,6 +10,7 @@ import {
   pickLabelColumn,
   splitDateTime,
   splitSet,
+  insertText,
 } from "./cellEditing";
 import { orderByClause, sortIndicator, toggleSort } from "./gridSort";
 
@@ -171,5 +172,16 @@ describe("multi-column sort", () => {
     expect(sortIndicator(s, "b")).toBe("  ▼2");
     expect(sortIndicator([s[0]], "a")).toBe("  ▲");
     expect(sortIndicator(s, "c")).toBe("");
+  });
+});
+
+describe("insertText", () => {
+  it("writes local time", () => {
+    const at = Date.UTC(2026, 0, 31, 20, 5, 9);
+    expect(insertText("datetime", at, 420, "")).toBe("2026-02-01 03:05:09");
+    expect(insertText("date", at, 0, "")).toBe("2026-01-31");
+    expect(insertText("time", at, -60, "")).toBe("19:05:09");
+    expect(insertText("unix", at, 420, "")).toBe(String(at / 1000));
+    expect(insertText("uuid", at, 0, "u")).toBe("u");
   });
 });

@@ -42,6 +42,8 @@ export const ipc = {
   readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
   saveTextFile: (path: string, content: string) =>
     invoke<void>("save_text_file", { path, content }),
+  /** Folder of the on-disk SQL log (created with the first entry). */
+  sqlLogDir: () => invoke<string>("append_sql_log", { text: "", keepDays: 0 }),
   saveBinaryFile: (path: string, base64Data: string) =>
     invoke<void>("save_binary_file", { path, base64Data }),
   /** A file as a complete binary cell value (max 16 MB). */
@@ -99,6 +101,9 @@ export const ipc = {
       () => invoke<QueryResult>("execute_query", { profileId, input, opts: opts ?? null }),
       { rowsOf: (r) => (r.columns.length > 0 ? r.rows.length : r.affected_rows) },
     ),
+  /** Stop a query started with `opts.query_id`; false = it had already ended. */
+  cancelQuery: (profileId: string, queryId: string) =>
+    invoke<boolean>("cancel_query", { profileId, queryId }),
   fetchMore: (sessionId: string, n = 500) => invoke<Page>("fetch_more", { sessionId, n }),
   closeSession: (sessionId: string) => invoke<void>("close_session", { sessionId }),
 
@@ -126,6 +131,20 @@ export const ipc = {
     logged(profileId, statements.join(";\n"), () =>
       invoke<void>("apply_ddl", { profileId, statements }),
     ),
+  /** Create or replace a view, routine, trigger or event on MySQL/MariaDB. */
+  saveObject: (
+    profileId: string,
+    namespace: NamespacePath,
+    session: { sql_mode: string | null; time_zone: string | null },
+    statements: string[],
+    restore: string | null,
+  ) =>
+    logged(profileId, statements.join(";\n"), () =>
+      invoke<void>("save_object", { profileId, namespace, session, statements, restore }),
+    ),
+  /** Everything the server reports about one table (designer, copy table). */
+  tableDef: (profileId: string, entity: EntityPath) =>
+    invoke<TableDef>("table_def", { profileId, entity }),
   erdSchema: (profileId: string, namespace: NamespacePath) =>
     invoke<ErdTable[]>("erd_schema", { profileId, namespace }),
   snapshotTableDefs: (profileId: string, namespace: NamespacePath) =>
@@ -190,6 +209,10 @@ export const ipc = {
       empty_is_null: boolean;
       backslash_n_null: boolean;
       method: "rows" | "bulk";
+      /** Empty the table first. */
+      truncate: boolean;
+      /** What to do with a row whose key already exists. */
+      on_duplicate: "error" | "skip" | "update";
     },
     onProgress: (e: ProgressEvent) => void,
   ) => {

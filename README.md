@@ -6,7 +6,7 @@
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![Engines](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![Version](https://img.shields.io/badge/version-1.2.0-success)
+![Version](https://img.shields.io/badge/version-1.3.0-success)
 ![Stack](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -44,6 +44,7 @@ Built on **Tauri 2**, it ships as a small native desktop application for Windows
 - **Run selection or full script** (`Ctrl+Enter`), or just the **statement under the cursor** (`Ctrl+Shift+Enter`), with a statement splitter that respects each dialect — including MySQL's `DELIMITER` command for procedure and trigger bodies.
 - **SQL log** — a panel listing every statement the app sends (time, duration, rows, errors); filter it, save it as a `.sql` script, or reopen an entry in a query tab.
 - **Multiple result sets** — a script's statements each return a result; browse them across `Result 1…N · Messages` sub‑tabs.
+- **Stop** — ends a running query on the server.
 - **EXPLAIN** — one click wraps the current statement in the engine‑appropriate plan command.
 - **Query profiling** — **Profile** opens a visual plan tree: a heat bar per step showing its own share of the plan's cost, measured timings via `ANALYZE` on PostgreSQL and MySQL/MariaDB, and a flag when the planner's row estimate is off by more than 10×.
 - **Productivity** — find & replace, **Format SQL** (`sql-formatter`), save to `.sql` (`Ctrl+S`), and reusable snippets.
@@ -69,21 +70,21 @@ Built on **Tauri 2**, it ships as a small native desktop application for Windows
 
 ### Data movement
 - **Export** result sets or tables to **CSV / JSON / JSON Lines / HTML / Markdown / XML / SQL / Excel (`.xlsx`)** — streamed directly in Rust with progress reporting and cancellation, so millions of rows never pass through the UI bridge. SQL can be written as extended `INSERT`, `INSERT IGNORE`, `REPLACE` / upsert, `UPDATE` or `DELETE` + `INSERT`; text formats can also go straight to the clipboard.
-- **Import CSV** — detects the separator and encoding (UTF‑8/16, Windows‑125x, Shift_JIS, GBK…), maps columns from the header with a preview, and loads fast with PostgreSQL `COPY` or multi‑row INSERTs.
+- **Import CSV** — detects the separator and encoding (UTF‑8/16, Windows‑125x, Shift_JIS, GBK…), maps columns from the header with a preview, and loads fast with PostgreSQL `COPY` or multi‑row INSERTs. It can empty the table first and skip or overwrite rows whose key exists.
 - **Run SQL file** — execute a `.sql` file statement‑by‑statement with progress and an optional stop‑on‑error.
 - **Dump & restore** — dump a database (structure and/or data; tables, views, routines, events, triggers) to a `.sql` file, a gzip `.sql.gz` or one file per object, with DROP / IF NOT EXISTS, transaction, foreign‑key and DEFINER options; restore runs the script on one connection.
 - **Data transfer** — copy tables between connections, including **cross‑engine** transfer with automatic type mapping.
 - **Scheduled backup** — recurring in‑app dump jobs that run while the application is open.
 
 ### Schema tools
-- **Table designer** — manage columns, indexes, and foreign keys; DDL is generated per dialect (SQLite emits a full rebuild script when required) and always previewed before running.
+- **Table designer** — manage columns, indexes, foreign keys, CHECK constraints and table options with every attribute kept; DDL is generated per dialect (SQLite emits a full rebuild script when required) and always previewed before running.
 - **ERD** — auto‑laid‑out entity‑relationship diagrams (React Flow + `elkjs`); double‑click a table to open the designer, and export to PNG.
-- **Database objects** — view and edit definitions (views/procedures/functions/triggers); rename, truncate, drop, and duplicate tables — all through a preview dialog.
+- **Database objects** — edit views, procedures, functions, triggers and events (in a form on MySQL/MariaDB); rename, truncate and drop tables, or **copy a table** with a choice of parts and rows — all previewed first.
 - **Routines & templates** — run a procedure or function with a parameter form; start a new view, procedure, function, trigger or event from a template; **create a database** with its character set/collation (MySQL) or encoding/template (PostgreSQL).
 - **Structure Sync** — diff two same‑engine schemas (missing / extra / different objects) and apply the generated, editable script to the target with a two‑step confirmation.
-- **User management** — list users/roles and their grants; generate `CREATE USER` / `GRANT` statements into a preview.
+- **User management** — edit rights per server, database, table and column, role membership and account limits; copy, create or drop accounts, with the statements previewed.
 - **Database‑wide tools** — **find text** in every table, **generate test data** that respects types and foreign keys, **bulk table edits** (move, AUTO_INCREMENT, engine, charset), and **object sizes** in the tree plus a sortable overview.
-- **Maintenance** — run engine‑appropriate `ANALYZE` / `OPTIMIZE` / `VACUUM` / `REINDEX` operations.
+- **Maintenance** — run engine‑appropriate `ANALYZE` / `OPTIMIZE` / `VACUUM` / `REINDEX` on one table or many at once.
 - **Server monitor** — live process list with the ability to kill a query, plus server variables and status.
 
 ### Productivity & workspace
@@ -96,7 +97,7 @@ Built on **Tauri 2**, it ships as a small native desktop application for Windows
 - **Team sharing** — export connection configurations without their secrets, and move a whole workspace (tabs, favorites, snippets, schedules, dashboards) between machines.
 - **In‑app updates** — check, download, and install signed releases from Settings → Updates. See [docs/UPDATES.md](docs/UPDATES.md).
 - **Light & dark themes**, adjustable batch size / row limits / editor font, and per‑profile connection colors.
-- **Keyboard shortcuts** — `Ctrl+Enter` run · `Ctrl+Shift+Enter` run current statement · `Ctrl+T` new query tab · `Ctrl+W` close tab · `Ctrl+K` command palette · `Ctrl+F` find in results · `Ctrl+S` save `.sql` · `Delete` on the grid: set NULL (cell) / mark for deletion (row).
+- **Keyboard shortcuts** — `Ctrl+Enter` run · `Ctrl+Shift+Enter` run current statement · `Ctrl+T` new query tab · `Ctrl+W` close tab · `Ctrl+K` command palette · `Ctrl+F` find in results · `Ctrl+S` save `.sql` · `Delete` on the grid: set NULL (cell) / mark for deletion (row). Most can be changed in Settings → Shortcuts.
 - **Window state** is remembered across launches.
 
 ---
@@ -202,7 +203,7 @@ See [PLAN.md](PLAN.md) for the full technical design and rationale.
 ## Roadmap & changelog
 
 - **[ROADMAP.md](ROADMAP.md)** — shipped milestones and what's under consideration next.
-- **[CHANGELOG.md](CHANGELOG.md)** — version history (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0).
+- **[CHANGELOG.md](CHANGELOG.md)** — version history (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0).
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — writing a plugin manifest.
 - **[docs/UPDATES.md](docs/UPDATES.md)** — enabling in‑app updates for your own builds.
 

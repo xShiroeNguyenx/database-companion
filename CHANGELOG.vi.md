@@ -6,6 +6,38 @@ Mọi thay đổi đáng chú ý của Database Companion được ghi lại ở
 
 ---
 
+## [1.3.0] — 2026-12-24
+
+Trình thiết kế bảng và quản lý quyền user đầy đủ, form sửa view và routine, và nút dừng truy vấn đang chạy. Bản này cũng sửa lỗi đổi bảng làm mất thuộc tính cột mà không báo.
+
+### Thêm mới
+- **Dừng truy vấn đang chạy** — *■ Stop* trong tab truy vấn, tab bảng và tab tìm kiếm dừng truy vấn trên server, không chỉ ở cửa sổ. Phép đếm dòng quá năm giây giờ cũng được dừng trên server.
+- **Trình thiết kế bảng đầy đủ** — comment, character set và collation, `ON UPDATE`, cột generated, thứ tự cột, thứ tự khoá chính, loại index và độ dài prefix, khoá ngoại sang database/schema khác, ràng buộc CHECK, và tuỳ chọn bảng (engine, charset, comment, AUTO_INCREMENT, row format). Phần nào của bảng mà designer không biểu diễn được thì được liệt kê ra.
+- **Quyền user** — *User management* sửa quyền theo server, database/schema, bảng và cột, thành viên role, giới hạn và thuộc tính tài khoản, chép hoặc xoá tài khoản. Câu GRANT/REVOKE hiện ra trước khi chạy.
+- **Sửa view, routine, trigger và event** — object MySQL/MariaDB mở bằng form (definer, tham số, security, lịch chạy…), dùng được cả khi tạo mới. Object giữ nguyên SQL mode và múi giờ lúc được tạo; khi MySQL buộc phải drop để sửa, bản cũ được khôi phục nếu tạo bản mới thất bại. Định nghĩa trên PostgreSQL và SQLite sửa dạng chữ và áp trong một transaction.
+- **Copy table…** thay cho *Duplicate…*: chọn index, khoá ngoại, ràng buộc CHECK, dữ liệu (kèm điều kiện WHERE) và database/schema đích. Câu lệnh hiện ra trước, và việc chép dòng dừng được.
+- **Import CSV** — làm rỗng bảng trước, và chọn cách xử lý dòng trùng khoá: dừng, giữ dòng cũ, hoặc ghi đè.
+- **Maintain tables…** — chạy ANALYZE, OPTIMIZE, CHECK, REPAIR, VACUUM hoặc REINDEX trên nhiều bảng, có kết quả từng bảng.
+- **Insert files…** — mỗi file thành một dòng mới trong cột nhị phân, tên file ghi vào cột khác nếu muốn.
+- **Generate SQL** — chuột phải vào bảng để lấy SELECT, INSERT, UPDATE hoặc DELETE điền sẵn cột.
+- **Insert value** — chuột phải vào ô để ghi ngày giờ hiện tại, ngày, giờ, UUID hoặc Unix timestamp.
+- **Tab** — đổi tên (nhấp đúp), đóng các tab khác, bên trái, bên phải hoặc tất cả.
+- **Trình soạn SQL** — gập code và tuỳ chọn xuống dòng tự động.
+- **Phím tắt** đổi hoặc tắt được trong Settings → *Shortcuts*; Ctrl+PageUp / Ctrl+PageDown chuyển tab.
+- **Ghi SQL log ra file** — mặc định tắt; mỗi ngày một file, giữ trong số ngày bạn chọn. Mật khẩu trong câu lệnh tài khoản được che, các giá trị khác thì không.
+
+### Đã sửa
+- **Đổi bảng không còn làm mất thuộc tính.** Trên MySQL/MariaDB, sửa một cột trong designer làm mất comment, character set, collation, `ON UPDATE` và biểu thức generated; SQLite rebuild làm mất ràng buộc CHECK, trigger và nhiều thứ khác; *Structure Sync* không nhận ra những khác biệt này.
+- Kết nối MySQL/MariaDB không còn thay đổi SQL mode của server: `||` mang đúng nghĩa server quy định, và routine tạo từ app không còn giữ một mode khác.
+- Mở routine MySQL mà tài khoản không được đọc nội dung từng hiện SQL mode thay cho định nghĩa; giờ app báo rõ.
+- Data transfer và dump giữ nguyên giá trị identity, cột nhị phân và cột generated.
+
+### Thay đổi
+- Menu chuột phải của cây schema gom nhóm *New object*, *Generate SQL* và *Maintain*.
+- Câu lệnh dài hơn 100.000 ký tự bị cắt bớt trong SQL log.
+
+---
+
 ## [1.2.0] — 2026-12-24
 
 Các tính năng lưới dữ liệu, sửa dữ liệu, làm việc với câu truy vấn, kết nối và quản trị server mà người dùng HeidiSQL dùng hằng ngày (roadmap M6, phần 1–5).
@@ -148,6 +180,7 @@ Bản lõi ban đầu: một client database đa engine hoạt động được.
 
 ---
 
+[1.3.0]: #130--2026-12-24
 [1.2.0]: #120--2026-12-24
 [1.1.0]: #110--2026-08-30
 [1.0.0]: #100--2026-07-12

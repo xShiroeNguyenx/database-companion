@@ -1,10 +1,11 @@
 import { forwardRef, useImperativeHandle, useMemo, useRef } from "react";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
-import { keymap } from "@codemirror/view";
+import { EditorView, keymap, type Command } from "@codemirror/view";
 import { Prec } from "@codemirror/state";
 import { search, searchKeymap } from "@codemirror/search";
 import { MySQL, PostgreSQL, SQLite, StandardSQL, sql } from "@codemirror/lang-sql";
 import { format as formatSql } from "sql-formatter";
+import { editorKey, keysOf, type ShortcutId } from "../../lib/shortcuts";
 import { useSettings } from "../../stores/settings";
 import { useTree } from "../../stores/tree";
 import { pickStatement, runnableStatementAt } from "../../lib/sqlStatements";
@@ -31,7 +32,7 @@ interface Props {
   onChange: (v: string) => void;
   /** Run the current selection if any, else the whole text. */
   onRun: (text: string) => void;
-  /** Ctrl+S in the editor. */
+  /** The save shortcut in the editor. */
   onSave?: () => void;
   engine: Engine;
   profileId: string;
@@ -73,6 +74,8 @@ export const SqlEditor = forwardRef<SqlEditorHandle, Props>(function SqlEditor(
   const schemaCache = useTree((s) => s.schemaCache[profileId]);
   const fontSize = useSettings((s) => s.editorFontSize);
   const theme = useSettings((s) => s.theme);
+  const wordWrap = useSettings((s) => s.wordWrap);
+  const shortcuts = useSettings((s) => s.shortcuts);
 
   const doFormat = () => {
     const view = ref.current?.view;
@@ -122,54 +125,44 @@ export const SqlEditor = forwardRef<SqlEditorHandle, Props>(function SqlEditor(
 
   const extensions = useMemo(() => {
     const schema: Record<string, string[]> = schemaCache ?? {};
+    const bind = (id: ShortcutId, run: Command) => {
+      const key = editorKey(keysOf(shortcuts, id));
+      return key ? [{ key, run }] : [];
+    };
     return [
+      ...(wordWrap ? [EditorView.lineWrapping] : []),
       sql({ dialect: dialectOf(engine), schema, upperCaseKeywords: true }),
       search({ top: true }),
       keymap.of(searchKeymap),
       Prec.highest(
         keymap.of([
-          {
-            key: "Ctrl-Enter",
-            run: (view) => {
-              const sel = view.state.sliceDoc(
-                view.state.selection.main.from,
-                view.state.selection.main.to,
-              );
-              onRun(sel.trim() ? sel : view.state.doc.toString());
-              return true;
-            },
-          },
-          {
-            key: "Ctrl-Shift-Enter",
-            run: (view) => {
-              const stmt = runnableStatementAt(
-                view.state.doc.toString(),
-                view.state.selection.main.head,
-                engine,
-              );
-              if (stmt) onRun(stmt);
-              return true;
-            },
-          },
-          {
-            key: "Mod-s",
-            run: () => {
-              onSave?.();
-              return true;
-            },
-          },
-          {
-            key: "Mod-Shift-f",
-            run: () => {
-              doFormat();
-              return true;
-            },
-          },
+          ...bind("run", (view) => {
+            const sel = view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to);
+            onRun(sel.trim() ? sel : view.state.doc.toString());
+            return true;
+          }),
+          ...bind("runCurrent", (view) => {
+            const stmt = runnableStatementAt(
+              view.state.doc.toString(),
+              view.state.selection.main.head,
+              engine,
+            );
+            if (stmt) onRun(stmt);
+            return true;
+          }),
+          ...bind("saveFile", () => {
+            onSave?.();
+            return true;
+          }),
+          ...bind("format", () => {
+            doFormat();
+            return true;
+          }),
         ]),
       ),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, schemaCache, onRun, onSave]);
+  }, [engine, schemaCache, onRun, onSave, wordWrap, shortcuts]);
 
   return (
     <CodeMirror
@@ -180,7 +173,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, Props>(function SqlEditor(
       theme={theme}
       height="100%"
       style={{ height: "100%", fontSize }}
-      basicSetup={{ foldGutter: false, autocompletion: true, searchKeymap: false }}
+      basicSetup={{ foldGutter: true, autocompletion: true, searchKeymap: false }}
     />
   );
 });

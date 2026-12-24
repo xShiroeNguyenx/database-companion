@@ -205,3 +205,23 @@ export function duplicateRowValues(
   }
   return out;
 }
+
+// ---- Insert value ------------------------------------------------------------------------
+
+export type InsertKind = "datetime" | "date" | "time" | "uuid" | "unix";
+
+export const INSERT_LABELS: Record<InsertKind, string> = {
+  datetime: "Date and time",
+  date: "Date",
+  time: "Time",
+  uuid: "UUID",
+  unix: "Unix timestamp",
+};
+
+/** Text for the cell, in this computer's time zone. */
+export function insertText(kind: InsertKind, nowMs: number, localOffsetMinutes: number, uuid: string): string {
+  if (kind === "uuid") return uuid;
+  if (kind === "unix") return String(Math.floor(nowMs / 1000));
+  const { date, time } = nowParts("", nowMs, localOffsetMinutes);
+  return kind === "date" ? date : kind === "time" ? time : `${date} ${time}`;
+}

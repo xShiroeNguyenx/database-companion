@@ -41,6 +41,27 @@ export function describeInput(input: QueryInput): string {
   }
 }
 
+const QUOTED = String.raw`(?:'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*")`;
+const SECRETS = [
+  new RegExp(String.raw`(\bIDENTIFIED\s+(?:(?:WITH|VIA)\s+\S+\s+)?(?:BY|AS|USING)\s+(?:PASSWORD\s*)?\(?\s*)${QUOTED}`, "gi"),
+  new RegExp(String.raw`(\w*PASSWORD\w*[\x60"]?\s*(?:=|\(|TO\b|FOR\b[^=;]*=)?\s*(?:PASSWORD\s*\()?\s*)${QUOTED}`, "gi"),
+];
+
+/** Passwords replaced before a statement goes to disk. Covers account statements, not data. */
+export function maskSecrets(sql: string): string {
+  let out = sql;
+  for (const re of SECRETS) out = out.replace(re, "$1'********'");
+  // Redis has no quotes to go by.
+  return out
+    .replace(/^(\s*AUTH\s+)[\s\S]+$/i, "$1********")
+    .replace(/^(\s*(?:CONFIG\s+SET\s+(?:requirepass|masterauth)|HELLO\s+\d\s+AUTH|ACL\s+SETUSER)\s+)[\s\S]+$/i, "$1********");
+}
+
+/** Statements can carry whole files as literals; the log keeps the start of those. */
+export function clipSql(sql: string, max = 100_000): string {
+  return sql.length > max ? `${sql.slice(0, max)}\n-- … cut here, ${sql.length.toLocaleString("en-US")} characters in all` : sql;
+}
+
 /** Append, dropping the oldest entries beyond `cap`. */
 export function appendCapped<T>(list: T[], item: T, cap = SQL_LOG_CAP): T[] {
   const next = list.length >= cap ? list.slice(list.length - cap + 1) : list.slice();

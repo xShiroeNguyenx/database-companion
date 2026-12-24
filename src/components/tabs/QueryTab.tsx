@@ -11,11 +11,12 @@ import {
 import { useConnections } from "../../stores/connections";
 import { pluginSnippets, usePlugins } from "../../stores/plugins";
 import { useResults } from "../../stores/results";
-import { useSettings } from "../../stores/settings";
+import { useKeyHint, useSettings } from "../../stores/settings";
 import { useTabs, type Tab } from "../../stores/tabs";
 import { errorMessage } from "../../types/db";
 import { AiAssistant } from "../editor/AiAssistant";
 import { SqlEditor, type SqlEditorHandle } from "../editor/SqlEditor";
+import { StopButton } from "../StopButton";
 import { QueryResults } from "./QueryResults";
 import { btnPrimary, btn, Modal, inputCls } from "../ui";
 import { ExportDialog } from "../transfer/ExportDialog";
@@ -24,7 +25,7 @@ export function QueryTab({ tab }: { tab: Tab }) {
   const profile = useConnections((s) => s.profiles.find((p) => p.id === tab.profileId));
   const update = useTabs((s) => s.update);
   const openTab = useTabs((s) => s.open);
-  const { setLoading, setResult, setError } = useResults();
+  const { setLoading, setResult, setError, setFailure } = useResults();
   const editorRef = useRef<SqlEditorHandle>(null);
   const [running, setRunning] = useState(false);
   const [showExport, setShowExport] = useState(false);
@@ -34,6 +35,10 @@ export function QueryTab({ tab }: { tab: Tab }) {
   const [snippetDraft, setSnippetDraft] = useState<{ name: string; sql: string } | null>(null);
 
   const sqlText = tab.payload.sql ?? "";
+  const runKeys = useKeyHint("run");
+  const runCurrentKeys = useKeyHint("runCurrent");
+  const formatKeys = useKeyHint("format");
+  const saveKeys = useKeyHint("saveFile");
 
   // Snippets contributed by installed plugins, refreshed when they change.
   const pluginItems = usePlugins((s) => s.items);
@@ -52,22 +57,23 @@ export function QueryTab({ tab }: { tab: Tab }) {
     async (text: string) => {
       if (!tab.profileId || !text.trim() || running) return;
       setRunning(true);
-      setLoading(tab.id);
+      const query_id = crypto.randomUUID();
+      setLoading(tab.id, query_id);
       try {
         const result = await ipc.executeQuery(
           tab.profileId,
           { kind: "Sql", text },
-          { namespace: tab.payload.namespace ?? null, batch_size: useSettings.getState().batchSize },
+          { namespace: tab.payload.namespace ?? null, batch_size: useSettings.getState().batchSize, query_id },
         );
         setResult(tab.id, result);
         setLastSql(text);
       } catch (e) {
-        setError(tab.id, errorMessage(e));
+        setFailure(tab.id, e);
       } finally {
         setRunning(false);
       }
     },
-    [tab.id, tab.profileId, tab.payload.namespace, running, setLoading, setResult, setError],
+    [tab.id, tab.profileId, tab.payload.namespace, running, setLoading, setResult, setFailure],
   );
 
   const saveToFile = useCallback(async () => {
@@ -138,8 +144,9 @@ export function QueryTab({ tab }: { tab: Tab }) {
           title={profile.name}
         />
         <button className={btnPrimary} onClick={() => void run(sqlText)} disabled={running}>
-          {running ? "Running…" : "▶ Run (Ctrl+Enter)"}
+          {running ? "Running…" : `▶ Run${runKeys}`}
         </button>
+        <StopButton tabId={tab.id} profileId={profile.id} />
         <button
           className={btn}
           onClick={() => {
@@ -147,7 +154,7 @@ export function QueryTab({ tab }: { tab: Tab }) {
             if (stmt) void run(stmt);
           }}
           disabled={running}
-          title="Run only the statement under the cursor (Ctrl+Shift+Enter)"
+          title={`Run only the statement under the cursor${runCurrentKeys}`}
         >
           Run current
         </button>
@@ -165,7 +172,7 @@ export function QueryTab({ tab }: { tab: Tab }) {
         <button
           className={btn}
           onClick={() => editorRef.current?.format()}
-          title="Format SQL (Ctrl+Shift+F)"
+          title={`Format SQL${formatKeys}`}
         >
           Format
         </button>
@@ -178,7 +185,7 @@ export function QueryTab({ tab }: { tab: Tab }) {
           onSql={(v) => update(tab.id, { sql: v })}
           onRun={(v) => void run(v)}
         />
-        <button className={btn} onClick={() => void saveToFile()} title="Save .sql (Ctrl+S)">
+        <button className={btn} onClick={() => void saveToFile()} title={`Save .sql${saveKeys}`}>
           Save
         </button>
         <div className="relative">

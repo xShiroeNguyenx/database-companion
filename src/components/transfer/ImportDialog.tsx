@@ -11,6 +11,7 @@ import {
 import { useConnections } from "../../stores/connections";
 import type { CsvPreview, EntityPath, ProgressEvent } from "../../types/db";
 import { errorMessage } from "../../types/db";
+import { confirmAction } from "../../stores/settings";
 import { btn, btnPrimary, inputCls, labelCls, Modal } from "../ui";
 
 interface Props {
@@ -30,10 +31,14 @@ export function ImportDialog({ profileId, entity, columns, onClose }: Props) {
   const [emptyIsNull, setEmptyIsNull] = useState(true);
   const [backslashN, setBackslashN] = useState(true);
   const [method, setMethod] = useState<"rows" | "bulk">(bulkLabel ? "bulk" : "rows");
+  const [truncate, setTruncate] = useState(false);
+  const [onDuplicate, setOnDuplicate] = useState<"error" | "skip" | "update">("error");
   const [preview, setPreview] = useState<CsvPreview | null>(null);
   const [mapping, setMapping] = useState<(string | null)[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  // Skipping and overwriting are written as multi-row statements on every engine.
+  const byBulk = onDuplicate !== "error" || (bulkLabel !== null && method === "bulk");
   const jobRef = useRef<string | null>(null);
 
   const loadPreview = async (p: string, header: boolean, delim: string, enc: string) => {
@@ -67,12 +72,15 @@ export function ImportDialog({ profileId, entity, columns, onClose }: Props) {
 
   const start = async () => {
     if (!path || !preview) return;
+    if (truncate && !confirmAction(`Delete every row of "${entity.name}" before importing? This cannot be undone.`)) return;
+    // Skipped rows are read but not written, so the count is of rows read.
+    const verb = onDuplicate === "error" ? "inserted" : "processed";
     setRunning(true);
     setStatus("Importing…");
     const onProgress = (e: ProgressEvent) => {
-      if (e.kind === "progress") setStatus(`${e.rows.toLocaleString()} rows inserted…`);
+      if (e.kind === "progress") setStatus(`${e.rows.toLocaleString()} rows ${verb}…`);
       if (e.kind === "done") {
-        setStatus(`Done — ${e.rows.toLocaleString()} rows inserted`);
+        setStatus(`Done — ${e.rows.toLocaleString()} rows ${verb}`);
         setRunning(false);
       }
       if (e.kind === "error") {
@@ -93,7 +101,9 @@ export function ImportDialog({ profileId, entity, columns, onClose }: Props) {
           encoding: preview.encoding,
           empty_is_null: emptyIsNull,
           backslash_n_null: backslashN,
-          method: bulkLabel ? method : "rows",
+          method: byBulk ? "bulk" : "rows",
+          truncate,
+          on_duplicate: onDuplicate,
         },
         onProgress,
       );
@@ -164,11 +174,11 @@ export function ImportDialog({ profileId, entity, columns, onClose }: Props) {
           <label className={labelCls}>Method</label>
           <select
             className={inputCls}
-            value={bulkLabel ? method : "rows"}
-            disabled={running || !bulkLabel}
+            value={byBulk ? "bulk" : "rows"}
+            disabled={running || !bulkLabel || onDuplicate !== "error"}
             onChange={(e) => setMethod(e.target.value as "rows" | "bulk")}
           >
-            {bulkLabel && <option value="bulk">Fast ({bulkLabel})</option>}
+            {(bulkLabel || byBulk) && <option value="bulk">Fast{bulkLabel ? ` (${bulkLabel})` : ""}</option>}
             <option value="rows">Row by row</option>
           </select>
         </div>
@@ -181,6 +191,25 @@ export function ImportDialog({ profileId, entity, columns, onClose }: Props) {
         <label className="flex items-center gap-1.5">
           <input type="checkbox" checked={backslashN} disabled={running} onChange={(e) => setBackslashN(e.target.checked)} />
           <code>\N</code> → NULL
+        </label>
+      </div>
+      <div className="mb-3 flex flex-wrap items-center gap-4 text-xs text-zinc-400">
+        <label className="flex items-center gap-1.5">
+          Row whose key already exists
+          <select
+            className={`${inputCls} !w-auto`}
+            value={onDuplicate}
+            disabled={running}
+            onChange={(e) => setOnDuplicate(e.target.value as "error" | "skip" | "update")}
+          >
+            <option value="error">stop with an error</option>
+            <option value="skip">keep the row in the table</option>
+            <option value="update">overwrite it with the file</option>
+          </select>
+        </label>
+        <label className={`flex items-center gap-1.5 ${truncate ? "text-red-300" : ""}`}>
+          <input type="checkbox" checked={truncate} disabled={running} onChange={(e) => setTruncate(e.target.checked)} />
+          Empty the table first
         </label>
       </div>
 
@@ -230,9 +259,9 @@ export function ImportDialog({ profileId, entity, columns, onClose }: Props) {
         </div>
       )}
 
-      {method === "bulk" && bulkLabel && (
+      {byBulk && (
         <p className="mb-3 text-[11px] text-zinc-500">
-          Fast mode writes {engine === "postgres" ? "5,000 rows per COPY" : "5,000 rows per transaction"}; if a batch
+          Fast mode writes {engine === "postgres" && onDuplicate === "error" ? "5,000 rows per COPY" : "5,000 rows per transaction"}; if a batch
           fails, earlier batches stay in the table.
         </p>
       )}

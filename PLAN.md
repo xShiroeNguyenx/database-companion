@@ -635,3 +635,23 @@ Kèm theo: lịch backup ghi kết quả thật (trước đây báo "ok" lúc j
 
 Không làm: engine MSSQL/Firebird/Interbase/ClickHouse/ProxySQL, named pipe, Windows auth, in ấn,
 SQL help từ server, tuỳ biến highlighter, mở CLI, SQLCipher.
+
+---
+
+## M7 — Bắt kịp HeidiSQL, đợt 2 (v1.3.0 — 2026-12-24) ✅ DONE (CHƯA test GUI, chưa thử MySQL 8 thật)
+
+1. **Sửa mất thuộc tính + dừng truy vấn.** `TableDef` chứa mọi thuộc tính, dùng chung cho designer,
+   structure sync, transfer, dump, copy table (`drivers/ddl_parse.rs`, `ddl_gen.rs`). Dừng: `query_id`
+   trong `ExecOpts` + lệnh `cancel_query` (KILL QUERY / pg_cancel_backend / interrupt).
+2. **Designer đầy đủ + quyền user.** `lib/tableDef.ts`, `components/designer/`; `lib/privileges.ts` diff
+   quyền → GRANT/REVOKE. Nhận MariaDB bằng `SELECT VERSION()`, không theo engine của profile.
+3. **Nhóm vừa và thấp.** Form object (`lib/objectForm.ts` + lệnh `save_object`), copy table
+   (`lib/copyTable.ts`), import trùng khoá, bảo trì nhiều bảng, chèn file, sinh SQL, tab, phím tắt
+   (`lib/shortcuts.ts`), SQL log ra file (`storage/sql_log.rs`).
+   - `save_object` chạy trên connection tách khỏi pool, đặt `sql_mode`/`time_zone` gốc của object, vì
+     MySQL lưu hai giá trị đó vào object lúc CREATE. Hỏng giữa chừng thì chạy lại định nghĩa cũ.
+   - Đọc định nghĩa phải bật `full_values`, nếu không thân dài hơn 4096 ký tự bị cắt.
+
+Test sống: `tests/table_ddl.rs` (`--ignored`, cần server vứt đi; xem đầu file).
+
+Còn nợ: sqlx đặt `time_zone = '+00:00'` cho mọi connection MySQL, nên `NOW()` và cột TIMESTAMP hiện theo UTC.

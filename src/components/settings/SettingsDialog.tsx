@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { Field, Modal, btn, btnPrimary, inputCls } from "../ui";
 import { useSettings } from "../../stores/settings";
+import { LogFileSettings, ShortcutsSection } from "./ShortcutsSection";
 import { PluginsSection } from "./PluginsSection";
 import { SharingSection } from "./SharingSection";
 import { UpdatesSection } from "./UpdatesSection";
 
 const SECTIONS = [
   { key: "general", label: "General", icon: "⚙" },
+  { key: "shortcuts", label: "Shortcuts", icon: "⌨" },
   { key: "ai", label: "AI SQL", icon: "✨" },
   { key: "plugins", label: "Plugins", icon: "🧩" },
   { key: "sharing", label: "Sharing", icon: "👥" },
@@ -100,8 +102,19 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 />
                 Confirm before destructive actions (drop / truncate / delete)
               </label>
+              <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={s.wordWrap}
+                  onChange={(e) => s.update({ wordWrap: e.target.checked })}
+                />
+                Wrap long lines in the SQL editor
+              </label>
+              <LogFileSettings />
             </>
           )}
+
+          {section === "shortcuts" && <ShortcutsSection />}
 
           {section === "ai" && (
             <>
