@@ -10,9 +10,10 @@ use crate::core::csv_import::{
     decode_sample, field_value, resolve_delimiter, resolve_encoding, DecodeReader, SNIFF_BYTES,
 };
 use crate::core::dump::{
-    add_if_not_exists, drop_statement, object_file_name, preamble, script_statement,
-    strip_definer, strip_table_auto_increment, Sink,
+    add_if_not_exists, drop_statement, event_in_zone, is_own_dump, object_file_name, preamble,
+    script_statement, strip_definer, strip_table_auto_increment, Sink, DUMP_MARK,
 };
+use crate::core::driver::{Connection, ScriptOutcome};
 use crate::core::export::{ExportOptions, Exporter, Format};
 use crate::core::query::{
     OnDuplicate,
@@ -525,6 +526,73 @@ async fn read_script(path: &str) -> Result<String, AppError> {
 
 // ---------- Phase 15: dump / restore / transfer ----------
 
+pub type Conn = std::sync::Arc<dyn Connection>;
+
+/// The connection for a job that moves rows out of or into a server: a UTC
+/// one of its own where the engine needs it (see `Connection::open_utc`).
+pub(crate) struct JobConn {
+    pub conn: Conn,
+    own: bool,
+}
+
+impl JobConn {
+    pub async fn open(conn: &Conn) -> Result<Self, AppError> {
+        Ok(match conn.open_utc().await? {
+            Some(c) => Self { conn: c, own: true },
+            None => Self { conn: conn.clone(), own: false },
+        })
+    }
+
+    pub async fn finish(self) {
+        if self.own {
+            // Bounded: a failed job may have left a cursor open.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), self.conn.close()).await;
+        }
+    }
+}
+
+fn is_mysql(engine: &str) -> bool {
+    matches!(engine, "mysql" | "mariadb")
+}
+
+/// The DATETIME and TIMESTAMP columns of a MySQL table; none for other engines.
+async fn mysql_date_columns(conn: &Conn, engine: &str, entity: &EntityPath) -> Result<HashSet<String>, AppError> {
+    if !is_mysql(engine) {
+        return Ok(HashSet::new());
+    }
+    let is_date = |t: &str| t.to_lowercase().starts_with("datetime") || is_timestamp(t);
+    let columns = conn.describe(entity).await?.columns;
+    Ok(columns.into_iter().filter(|c| is_date(&c.data_type)).map(|c| c.name).collect())
+}
+
+fn is_timestamp(data_type: &str) -> bool {
+    data_type.to_lowercase().starts_with("timestamp")
+}
+
+/// Say that a MySQL TIMESTAMP read on a UTC connection is UTC, for an engine
+/// that would otherwise take it for local time.
+fn with_utc_offset(v: DbValue) -> DbValue {
+    match &v {
+        DbValue::DateTime(s) => match chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f") {
+            Ok(d) => DbValue::DateTime(d.and_utc().to_rfc3339()),
+            Err(_) => v,
+        },
+        _ => v,
+    }
+}
+
+/// The reverse, for a date column on a UTC connection to MySQL: MariaDB and
+/// MySQL before 8.0.19 refuse a value with an offset. (SQLite dates are text.)
+fn without_offset(v: DbValue) -> DbValue {
+    match &v {
+        DbValue::DateTime(s) | DbValue::Text(s) => match chrono::DateTime::parse_from_rfc3339(s) {
+            Ok(d) => DbValue::DateTime(d.naive_utc().to_string()),
+            Err(_) => v,
+        },
+        _ => v,
+    }
+}
+
 fn quote_ident(engine: &str, id: &str) -> String {
     if engine == "mysql" || engine == "mariadb" {
         format!("`{}`", id.replace('`', "``"))
@@ -619,15 +687,10 @@ pub async fn dump_database(
     let job_id = Uuid::new_v4().to_string();
 
     let handle = tauri::async_runtime::spawn(with_full_values(async move {
-        let mut total: u64 = 0;
-        let mut skipped: Vec<String> = Vec::new();
-        let result = dump_to(
-            &conn, &sessions, &engine, &namespace, &path, &opts, &on_progress, &mut total, &mut skipped,
-        )
-        .await;
+        let result = dump(&conn, &sessions, &engine, &namespace, &path, &opts, &on_progress).await;
         let _ = on_progress.send(match result {
-            Ok(()) => ProgressEvent::Done {
-                rows: total,
+            Ok((rows, skipped)) => ProgressEvent::Done {
+                rows,
                 note: (!skipped.is_empty())
                     .then(|| format!("not dumped: {}", skipped.join("; "))),
             },
@@ -639,9 +702,28 @@ pub async fn dump_database(
     Ok(job_id)
 }
 
+/// The work of `dump_database`: rows written and objects left out.
+pub async fn dump(
+    conn: &Conn,
+    sessions: &SessionRegistry,
+    engine: &str,
+    ns: &NamespacePath,
+    path: &str,
+    opts: &DumpOpts,
+    on_progress: &Channel<ProgressEvent>,
+) -> Result<(u64, Vec<String>), AppError> {
+    let job = JobConn::open(conn).await?;
+    let mut total: u64 = 0;
+    let mut skipped: Vec<String> = Vec::new();
+    let res =
+        dump_to(&job.conn, sessions, engine, ns, path, opts, on_progress, &mut total, &mut skipped).await;
+    job.finish().await;
+    res.map(|()| (total, skipped))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn dump_to(
-    conn: &std::sync::Arc<dyn crate::core::driver::Connection>,
+    conn: &Conn,
     sessions: &SessionRegistry,
     engine: &str,
     ns: &NamespacePath,
@@ -668,7 +750,7 @@ async fn dump_to(
 
     let label = ns.database.as_deref().or(ns.schema.as_deref()).unwrap_or("main");
     let header = format!(
-        "-- Database Companion dump of {label} ({engine})\n-- {}\n\n",
+        "{DUMP_MARK}{label} ({engine})\n-- {}\n\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
     );
     let disable_fk = opts.disable_fk_checks && dialect != Dialect::Postgres;
@@ -704,7 +786,7 @@ async fn dump_to(
 
 #[allow(clippy::too_many_arguments)]
 async fn dump_object(
-    conn: &std::sync::Arc<dyn crate::core::driver::Connection>,
+    conn: &Conn,
     sessions: &SessionRegistry,
     engine: &str,
     dialect: Dialect,
@@ -741,7 +823,11 @@ async fn dump_object(
                         w.write_all(d.as_bytes())?;
                     }
                 }
-                w.write_all(script_statement(dialect, &ent.kind, &ddl).as_bytes())?;
+                let mut script = script_statement(dialect, &ent.kind, &ddl);
+                if ent.kind == "event" {
+                    script = event_in_zone(&event_zone(conn, sessions, &ep).await?, &script);
+                }
+                w.write_all(script.as_bytes())?;
             }
             // A table without its CREATE would leave the data unusable.
             Err(e) if ent.kind == "table" => return Err(e),
@@ -762,10 +848,24 @@ async fn dump_object(
     Ok(())
 }
 
+async fn event_zone(conn: &Conn, sessions: &SessionRegistry, event: &EntityPath) -> Result<String, AppError> {
+    let lit = |s: &str| Dialect::Mysql.string_literal(s);
+    let text = format!(
+        "SELECT CAST(TIME_ZONE AS CHAR) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = {} AND EVENT_NAME = {}",
+        event.namespace.database.as_deref().map_or("DATABASE()".into(), lit),
+        lit(&event.name)
+    );
+    let r = conn.execute(QueryInput::Sql { text }, ExecOpts::default(), sessions).await?;
+    match r.rows.first().and_then(|r| r.first()) {
+        Some(DbValue::Text(z)) => Ok(z.clone()),
+        _ => Err(AppError::Query(format!("cannot read the time zone of event '{}'", event.name))),
+    }
+}
+
 /// The column list to read when a table has generated columns (no engine
 /// accepts values for them on INSERT); `None` = all columns.
 async fn insertable_columns(
-    conn: &std::sync::Arc<dyn crate::core::driver::Connection>,
+    conn: &Conn,
     dialect: Dialect,
     entity: &EntityPath,
 ) -> Result<Option<String>, AppError> {
@@ -784,7 +884,7 @@ async fn insertable_columns(
 
 /// Advance identity sequences past the rows a PostgreSQL dump inserted.
 async fn dump_identity_values(
-    conn: &std::sync::Arc<dyn crate::core::driver::Connection>,
+    conn: &Conn,
     entity: &EntityPath,
     qualified: &str,
     w: &mut Sink,
@@ -806,7 +906,7 @@ async fn dump_identity_values(
 
 #[allow(clippy::too_many_arguments)]
 async fn dump_table_data(
-    conn: &std::sync::Arc<dyn crate::core::driver::Connection>,
+    conn: &Conn,
     sessions: &SessionRegistry,
     dialect: Dialect,
     ns: &NamespacePath,
@@ -864,18 +964,7 @@ pub async fn run_sql_file_progress(
     let job_id = Uuid::new_v4().to_string();
 
     let handle = tauri::async_runtime::spawn(async move {
-        let result: Result<crate::core::driver::ScriptOutcome, AppError> = async {
-            let text = read_script(&path).await?;
-            let stmts = split_statements(&text, dialect_of(&engine));
-            drop(text);
-            let progress = |n: u64| {
-                if n.is_multiple_of(50) {
-                    let _ = on_progress.send(ProgressEvent::Progress { rows: n });
-                }
-            };
-            conn.run_statements(stmts, stop_on_error, &progress).await
-        }
-        .await;
+        let result = restore(&conn, &engine, &path, stop_on_error, &on_progress).await;
         let _ = on_progress.send(match result {
             Ok(out) => ProgressEvent::Done {
                 rows: out.done,
@@ -887,6 +976,32 @@ pub async fn run_sql_file_progress(
 
     state.jobs.insert(job_id.clone(), handle);
     Ok(job_id)
+}
+
+/// The work of `run_sql_file_progress`.
+pub async fn restore(
+    conn: &Conn,
+    engine: &str,
+    path: &str,
+    stop_on_error: bool,
+    on_progress: &Channel<ProgressEvent>,
+) -> Result<ScriptOutcome, AppError> {
+    let text = read_script(path).await?;
+    let job = if is_own_dump(&text) {
+        JobConn::open(conn).await?
+    } else {
+        JobConn { conn: conn.clone(), own: false }
+    };
+    let stmts = split_statements(&text, dialect_of(engine));
+    drop(text);
+    let progress = |n: u64| {
+        if n.is_multiple_of(50) {
+            let _ = on_progress.send(ProgressEvent::Progress { rows: n });
+        }
+    };
+    let res = job.conn.run_statements(stmts, stop_on_error, &progress).await;
+    job.finish().await;
+    res
 }
 
 #[derive(Deserialize)]
@@ -915,140 +1030,167 @@ pub async fn data_transfer(
     let job_id = Uuid::new_v4().to_string();
 
     let handle = tauri::async_runtime::spawn(with_full_values(async move {
-        let send_err = |msg: String| {
-            let _ = on_progress.send(ProgressEvent::Error { message: msg });
-        };
-        let norm = |e: &str| if e == "mariadb" { "mysql" } else { e }.to_string();
-        let cross_engine = norm(&src_engine) != norm(&dest_engine);
-
-        let mut total: u64 = 0;
-        for table in &spec.tables {
-            let src_entity = EntityPath { namespace: spec.src_namespace.clone(), name: table.clone() };
-            let dest_entity = EntityPath { namespace: spec.dest_namespace.clone(), name: table.clone() };
-
-            if spec.create_tables {
-                let mut def = match src.table_def(&src_entity).await {
-                    Ok(d) => d,
-                    Err(e) => return send_err(e.to_string()),
-                };
-                crate::drivers::ddl_gen::pg_serial_to_identity(&mut def);
-                // The rows bring their own ids, which ALWAYS would refuse.
-                def.columns.iter_mut().filter(|c| c.auto_increment).for_each(|c| {
-                    if c.extra.as_deref() == Some("ALWAYS") {
-                        c.extra = None;
-                    }
-                });
-                // Cross-engine: translate column types to the destination dialect.
-                if cross_engine {
-                    def.make_portable();
-                    for col in &mut def.columns {
-                        col.data_type = crate::drivers::sql_common::map_data_type(
-                            &src_engine,
-                            &dest_engine,
-                            &col.data_type,
-                        );
-                    }
-                }
-                let stmts = match dest
-                    .generate_ddl(&DdlPlan::Create { namespace: spec.dest_namespace.clone(), table: Box::new(def) })
-                    .await
-                {
-                    Ok(s) => s,
-                    Err(e) => return send_err(e.to_string()),
-                };
-                if let Err(e) = dest.apply_ddl(stmts).await {
-                    return send_err(format!("create {table}: {e}"));
-                }
-            }
-
-            let qualified = qualify(&src_engine, &spec.src_namespace, table);
-            let fields = match insertable_columns(&src, dialect_of(&src_engine), &src_entity).await {
-                // Across engines generated columns were created as plain ones.
-                Ok(Some(f)) if !cross_engine => f,
-                Ok(_) => "*".to_string(),
-                Err(e) => return send_err(e.to_string()),
-            };
-            let mut qr = match src
-                .execute(
-                    QueryInput::Sql { text: format!("SELECT {fields} FROM {qualified}") },
-                    ExecOpts { namespace: Some(spec.src_namespace.clone()), batch_size: 1000, ..Default::default() },
-                    &sessions,
-                )
-                .await
-            {
-                Ok(r) => r,
-                Err(e) => return send_err(e.to_string()),
-            };
-            let col_names: Vec<String> = qr.columns.iter().map(|c| c.name.clone()).collect();
-            // MySQL hands over a readable BLOB as text; another engine's
-            // binary column must get it as bytes.
-            let binary: HashSet<String> = match src.describe(&src_entity).await {
-                Ok(m) if cross_engine => m
-                    .columns
-                    .into_iter()
-                    .filter(|c| {
-                        let t = c.data_type.to_lowercase();
-                        t.contains("blob") || t.contains("binary")
-                    })
-                    .map(|c| c.name)
-                    .collect(),
-                _ => HashSet::new(),
-            };
-
-            loop {
-                let rows = std::mem::take(&mut qr.rows);
-                for chunk in rows.chunks(200) {
-                    let changes: Vec<RowChange> = chunk
-                        .iter()
-                        .map(|row| {
-                            let mut values = BTreeMap::new();
-                            for (i, name) in col_names.iter().enumerate() {
-                                let v = match row.get(i) {
-                                    Some(DbValue::Text(s)) if binary.contains(name) => {
-                                        use base64::Engine;
-                                        DbValue::Bytes {
-                                            base64: base64::engine::general_purpose::STANDARD.encode(s),
-                                            len: s.len(),
-                                        }
-                                    }
-                                    v => v.cloned().unwrap_or(DbValue::Null),
-                                };
-                                values.insert(name.clone(), v);
-                            }
-                            RowChange { op: "insert".into(), pk: BTreeMap::new(), values }
-                        })
-                        .collect();
-                    if changes.is_empty() {
-                        continue;
-                    }
-                    let n = changes.len() as u64;
-                    if let Err(e) = dest.apply_row_changes(&dest_entity, changes, false).await {
-                        return send_err(format!("insert into {table}: {e}"));
-                    }
-                    total += n;
-                }
-                let _ = on_progress.send(ProgressEvent::Progress { rows: total });
-                match &qr.session_id {
-                    Some(sid) if qr.has_more => {
-                        let page = match sessions.fetch(sid, 1000).await {
-                            Ok(p) => p,
-                            Err(e) => return send_err(e.to_string()),
-                        };
-                        qr.rows = page.rows;
-                        qr.has_more = page.has_more;
-                        if !page.has_more {
-                            qr.session_id = None;
-                        }
-                    }
-                    _ => break,
-                }
-            }
-        }
-        let _ = on_progress.send(done(total));
+        let result = transfer(&src, &src_engine, &dest, &dest_engine, &spec, &sessions, &on_progress).await;
+        let _ = on_progress.send(match result {
+            Ok(n) => done(n),
+            Err(e) => ProgressEvent::Error { message: e.to_string() },
+        });
     }));
 
     state.jobs.insert(job_id.clone(), handle);
     Ok(job_id)
+}
+
+/// The work of `data_transfer`; returns the rows copied.
+pub async fn transfer(
+    src: &Conn,
+    src_engine: &str,
+    dest: &Conn,
+    dest_engine: &str,
+    spec: &TransferSpec,
+    sessions: &SessionRegistry,
+    on_progress: &Channel<ProgressEvent>,
+) -> Result<u64, AppError> {
+    let src = JobConn::open(src).await?;
+    let dest = JobConn::open(dest).await?;
+    let res =
+        transfer_rows(&src.conn, src_engine, &dest.conn, dest_engine, spec, sessions, on_progress).await;
+    src.finish().await;
+    dest.finish().await;
+    res
+}
+
+async fn transfer_rows(
+    src: &Conn,
+    src_engine: &str,
+    dest: &Conn,
+    dest_engine: &str,
+    spec: &TransferSpec,
+    sessions: &SessionRegistry,
+    on_progress: &Channel<ProgressEvent>,
+) -> Result<u64, AppError> {
+    let cross_engine = src_engine != dest_engine && !(is_mysql(src_engine) && is_mysql(dest_engine));
+
+    let mut total: u64 = 0;
+    for table in &spec.tables {
+        let src_entity = EntityPath { namespace: spec.src_namespace.clone(), name: table.clone() };
+        let dest_entity = EntityPath { namespace: spec.dest_namespace.clone(), name: table.clone() };
+
+        if spec.create_tables {
+            let mut def = src.table_def(&src_entity).await?;
+            crate::drivers::ddl_gen::pg_serial_to_identity(&mut def);
+            // The rows bring their own ids, which ALWAYS would refuse.
+            def.columns.iter_mut().filter(|c| c.auto_increment).for_each(|c| {
+                if c.extra.as_deref() == Some("ALWAYS") {
+                    c.extra = None;
+                }
+            });
+            // Cross-engine: translate column types to the destination dialect.
+            if cross_engine {
+                def.make_portable();
+                for col in &mut def.columns {
+                    col.data_type = crate::drivers::sql_common::map_data_type(
+                        src_engine,
+                        dest_engine,
+                        &col.data_type,
+                    );
+                }
+            }
+            let stmts = dest
+                .generate_ddl(&DdlPlan::Create { namespace: spec.dest_namespace.clone(), table: Box::new(def) })
+                .await?;
+            dest.apply_ddl(stmts).await.map_err(|e| AppError::Query(format!("create {table}: {e}")))?;
+        }
+
+        let qualified = qualify(src_engine, &spec.src_namespace, table);
+        let fields = match insertable_columns(src, dialect_of(src_engine), &src_entity).await? {
+            // Across engines generated columns were created as plain ones.
+            Some(f) if !cross_engine => f,
+            _ => "*".to_string(),
+        };
+        let mut qr = src
+            .execute(
+                QueryInput::Sql { text: format!("SELECT {fields} FROM {qualified}") },
+                ExecOpts { namespace: Some(spec.src_namespace.clone()), batch_size: 1000, ..Default::default() },
+                sessions,
+            )
+            .await?;
+        let col_names: Vec<String> = qr.columns.iter().map(|c| c.name.clone()).collect();
+        // MySQL hands over a readable BLOB as text; another engine's
+        // binary column must get it as bytes.
+        let binary: HashSet<String> = match src.describe(&src_entity).await {
+            Ok(m) if cross_engine => m
+                .columns
+                .into_iter()
+                .filter(|c| {
+                    let t = c.data_type.to_lowercase();
+                    t.contains("blob") || t.contains("binary")
+                })
+                .map(|c| c.name)
+                .collect(),
+            _ => HashSet::new(),
+        };
+
+        let dates = if cross_engine {
+            mysql_date_columns(dest, dest_engine, &dest_entity).await?
+        } else {
+            HashSet::new()
+        };
+
+        loop {
+            let rows = std::mem::take(&mut qr.rows);
+            for chunk in rows.chunks(200) {
+                let changes: Vec<RowChange> = chunk
+                    .iter()
+                    .map(|row| {
+                        let mut values = BTreeMap::new();
+                        for (i, name) in col_names.iter().enumerate() {
+                            let v = match row.get(i) {
+                                Some(DbValue::Text(s)) if binary.contains(name) => {
+                                    use base64::Engine;
+                                    DbValue::Bytes {
+                                        base64: base64::engine::general_purpose::STANDARD.encode(s),
+                                        len: s.len(),
+                                    }
+                                }
+                                Some(v) if cross_engine && is_mysql(src_engine) && qr.columns[i].type_name == "TIMESTAMP" => {
+                                    with_utc_offset(v.clone())
+                                }
+                                Some(v) if dates.contains(name) => without_offset(v.clone()),
+                                v => v.cloned().unwrap_or(DbValue::Null),
+                            };
+                            values.insert(name.clone(), v);
+                        }
+                        RowChange { op: "insert".into(), pk: BTreeMap::new(), values }
+                    })
+                    .collect();
+                if changes.is_empty() {
+                    continue;
+                }
+                let n = changes.len() as u64;
+                if let Err(e) = dest.apply_row_changes(&dest_entity, changes, false).await {
+                    if let Some(sid) = &qr.session_id {
+                        sessions.close(sid);
+                    }
+                    return Err(AppError::Query(format!("insert into {table}: {e}")));
+                }
+                total += n;
+            }
+            let _ = on_progress.send(ProgressEvent::Progress { rows: total });
+            match &qr.session_id {
+                Some(sid) if qr.has_more => {
+                    let page = sessions.fetch(sid, 1000).await?;
+                    qr.rows = page.rows;
+                    qr.has_more = page.has_more;
+                    if !page.has_more {
+                        qr.session_id = None;
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+    Ok(total)
 }
 
 #[derive(Deserialize)]
@@ -1071,15 +1213,20 @@ pub struct CompareResult {
     pub truncated: bool,
 }
 
+/// Leads a script whose TIMESTAMP values are UTC. `apply_ddl` runs a script
+/// with a `SET` on a connection of its own.
+const UTC_SESSION: &str = "SET time_zone = '+00:00'";
+
 /// Compare is an in-memory diff; cap each side so a huge table can't OOM.
 const COMPARE_CAP: usize = 50_000;
 
 /// Drain a `SELECT *` fully (up to `COMPARE_CAP` rows) into memory.
 async fn read_all_rows(
-    conn: &std::sync::Arc<dyn crate::core::driver::Connection>,
+    conn: &Conn,
     sessions: &crate::core::session::SessionRegistry,
     entity: &EntityPath,
     engine: &str,
+    cross_engine: bool,
 ) -> Result<(Vec<String>, Vec<Vec<DbValue>>, bool), AppError> {
     let qualified = qualify(engine, &entity.namespace, &entity.name);
     let mut qr = conn
@@ -1113,6 +1260,14 @@ async fn read_all_rows(
             _ => break,
         }
     }
+    if cross_engine && is_mysql(engine) {
+        // Same text as the other engine's zoned type.
+        for (i, _) in qr.columns.iter().enumerate().filter(|(_, c)| c.type_name == "TIMESTAMP") {
+            for row in &mut rows {
+                row[i] = with_utc_offset(std::mem::replace(&mut row[i], DbValue::Null));
+            }
+        }
+    }
     Ok((cols, rows, truncated))
 }
 
@@ -1127,8 +1282,34 @@ pub async fn compare_tables(
     let dst = state.connection(&spec.dst_profile)?;
     let src_engine = state.profiles.get(&spec.src_profile)?.engine;
     let dst_engine = state.profiles.get(&spec.dst_profile)?.engine;
-    let sessions = state.sessions.clone();
+    compare(&src, &src_engine, &dst, &dst_engine, &spec, &state.sessions).await
+}
 
+/// The work of `compare_tables`.
+pub async fn compare(
+    src: &Conn,
+    src_engine: &str,
+    dst: &Conn,
+    dst_engine: &str,
+    spec: &CompareSpec,
+    sessions: &SessionRegistry,
+) -> Result<CompareResult, AppError> {
+    let src = JobConn::open(src).await?;
+    let dst = JobConn::open(dst).await?;
+    let res = compare_rows(&src.conn, src_engine, &dst.conn, dst_engine, spec, sessions).await;
+    src.finish().await;
+    dst.finish().await;
+    res
+}
+
+async fn compare_rows(
+    src: &Conn,
+    src_engine: &str,
+    dst: &Conn,
+    dst_engine: &str,
+    spec: &CompareSpec,
+    sessions: &SessionRegistry,
+) -> Result<CompareResult, AppError> {
     let meta = src.describe(&spec.src_entity).await?;
     let pk_cols: Vec<String> =
         meta.columns.iter().filter(|c| c.is_pk).map(|c| c.name.clone()).collect();
@@ -1138,11 +1319,13 @@ pub async fn compare_tables(
         ));
     }
 
+    let cross_engine = src_engine != dst_engine && !(is_mysql(src_engine) && is_mysql(dst_engine));
+
     // Read both sides at full fidelity so oversized cells compare correctly.
     let (src_cols, src_rows, t1) =
-        with_full_values(read_all_rows(&src, &sessions, &spec.src_entity, &src_engine)).await?;
+        with_full_values(read_all_rows(src, sessions, &spec.src_entity, src_engine, cross_engine)).await?;
     let (dst_cols, dst_rows, t2) =
-        with_full_values(read_all_rows(&dst, &sessions, &spec.dst_entity, &dst_engine)).await?;
+        with_full_values(read_all_rows(dst, sessions, &spec.dst_entity, dst_engine, cross_engine)).await?;
 
     let key_of = |cols: &[String], row: &[DbValue]| -> String {
         pk_cols
@@ -1207,7 +1390,22 @@ pub async fn compare_tables(
     let statements = if changes.is_empty() {
         Vec::new()
     } else {
-        dst.apply_row_changes(&spec.dst_entity, changes, true).await?.statements
+        if cross_engine {
+            let dates = mysql_date_columns(dst, dst_engine, &spec.dst_entity).await?;
+            for m in changes.iter_mut().flat_map(|c| [&mut c.pk, &mut c.values]) {
+                for (_, v) in m.iter_mut().filter(|(k, _)| dates.contains(*k)) {
+                    *v = without_offset(std::mem::replace(v, DbValue::Null));
+                }
+            }
+        }
+        let mut s = dst.apply_row_changes(&spec.dst_entity, changes, true).await?.statements;
+        // Only when it matters: triggers on the target see this zone too.
+        if is_mysql(dst_engine)
+            && dst.describe(&spec.dst_entity).await?.columns.iter().any(|c| is_timestamp(&c.data_type))
+        {
+            s.insert(0, UTC_SESSION.into());
+        }
+        s
     };
 
     Ok(CompareResult { added, removed, changed, identical, statements, truncated: t1 || t2 })

@@ -118,6 +118,10 @@ pub struct ExecOpts {
     /// Return long texts and binaries whole instead of as previews.
     #[serde(default)]
     pub full_values: bool,
+    /// Scripts: end at the first statement that fails. When off, the failures
+    /// are listed in `QueryResult::errors` and the rest still runs.
+    #[serde(default = "default_true")]
+    pub stop_on_error: bool,
     #[serde(skip)]
     pub token: Option<std::sync::Arc<super::session::QueryToken>>,
 }
@@ -126,9 +130,20 @@ fn default_batch() -> usize {
     500
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for ExecOpts {
     fn default() -> Self {
-        Self { namespace: None, batch_size: default_batch(), query_id: None, full_values: false, token: None }
+        Self {
+            namespace: None,
+            batch_size: default_batch(),
+            query_id: None,
+            full_values: false,
+            stop_on_error: true,
+            token: None,
+        }
     }
 }
 
@@ -173,6 +188,18 @@ pub struct QueryResult {
     /// statement stays in `columns`/`rows`/`session_id` above.
     #[serde(default)]
     pub prior_results: Vec<StaticResult>,
+    /// Statements that failed while the script went on (`stop_on_error` off).
+    #[serde(default)]
+    pub errors: Vec<StatementError>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StatementError {
+    /// Position in the script, from 1.
+    pub index: usize,
+    /// Start of the statement, to recognise it by.
+    pub statement: String,
+    pub message: String,
 }
 
 #[derive(Debug, Serialize)]

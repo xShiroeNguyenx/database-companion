@@ -1,6 +1,6 @@
 [package]
 name = "database-companion"
-version = "1.3.0"
+version = "1.4.0"
 description = "Database management tool (Navicat-like) for MySQL/MariaDB, PostgreSQL, SQLite, MongoDB, Redis"
 authors = ["Nguyễn Sơn Khánh"]
 license = "MIT OR Apache-2.0"

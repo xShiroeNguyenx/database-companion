@@ -10,14 +10,17 @@ import {
 } from "../../lib/snippets";
 import { useConnections } from "../../stores/connections";
 import { pluginSnippets, usePlugins } from "../../stores/plugins";
-import { useResults } from "../../stores/results";
-import { useKeyHint, useSettings } from "../../stores/settings";
+import { findParams } from "../../lib/queryParams";
+import { editCount, useResults } from "../../stores/results";
+import { confirmAction, useKeyHint, useSettings } from "../../stores/settings";
 import { useTabs, type Tab } from "../../stores/tabs";
 import { errorMessage } from "../../types/db";
 import { AiAssistant } from "../editor/AiAssistant";
 import { SqlEditor, type SqlEditorHandle } from "../editor/SqlEditor";
 import { StopButton } from "../StopButton";
+import { ParamsDialog } from "./ParamsDialog";
 import { QueryResults } from "./QueryResults";
+import { useEditableResult } from "./useEditableResult";
 import { btnPrimary, btn, Modal, inputCls } from "../ui";
 import { ExportDialog } from "../transfer/ExportDialog";
 
@@ -30,6 +33,11 @@ export function QueryTab({ tab }: { tab: Tab }) {
   const [running, setRunning] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [lastSql, setLastSql] = useState<string | null>(null);
+  /** Waiting for the values of `:name` parameters. */
+  const [asking, setAsking] = useState<{ text: string; names: string[]; go: (sql: string) => void } | null>(null);
+  const [showOptions, setShowOptions] = useState(false);
+  const { stopOnError, askParams, update: updateSettings } = useSettings();
+  const { target: editTarget, resolve: resolveEditable } = useEditableResult(tab, profile?.engine);
   const [snippets, setSnippets] = useState<Snippet[]>([]);
   const [showSnippets, setShowSnippets] = useState(false);
   const [snippetDraft, setSnippetDraft] = useState<{ name: string; sql: string } | null>(null);
@@ -53,7 +61,17 @@ export function QueryTab({ tab }: { tab: Tab }) {
     setSnippets(loadSnippets());
   }, []);
 
-  const run = useCallback(
+  /** Ask for parameters first when the text has any. */
+  const withParams = useCallback(
+    (text: string, go: (sql: string) => void) => {
+      const names = profile && useSettings.getState().askParams ? findParams(text, profile.engine) : [];
+      if (names.length > 0) setAsking({ text, names, go });
+      else go(text);
+    },
+    [profile],
+  );
+
+  const execute = useCallback(
     async (text: string) => {
       if (!tab.profileId || !text.trim() || running) return;
       setRunning(true);
@@ -63,17 +81,28 @@ export function QueryTab({ tab }: { tab: Tab }) {
         const result = await ipc.executeQuery(
           tab.profileId,
           { kind: "Sql", text },
-          { namespace: tab.payload.namespace ?? null, batch_size: useSettings.getState().batchSize, query_id },
+          { namespace: tab.payload.namespace ?? null, batch_size: useSettings.getState().batchSize, query_id, stop_on_error: useSettings.getState().stopOnError },
         );
         setResult(tab.id, result);
-        setLastSql(text);
+        void resolveEditable(text, result);
+        return true;
       } catch (e) {
         setFailure(tab.id, e);
       } finally {
         setRunning(false);
       }
     },
-    [tab.id, tab.profileId, tab.payload.namespace, running, setLoading, setResult, setFailure],
+    [tab.id, tab.profileId, tab.payload.namespace, running, setLoading, setResult, setFailure, resolveEditable],
+  );
+
+  const run = useCallback(
+    async (text: string) => {
+      if (running) return;
+      const edits = useResults.getState().byTab[tab.id]?.edits;
+      if (edits && editCount(edits) > 0 && !confirmAction("Changes to the rows below are not saved. Run anyway and lose them?")) return;
+      withParams(text, (sql) => void execute(sql).then((ok) => ok && setLastSql(sql)));
+    },
+    [tab.id, running, withParams, execute],
   );
 
   const saveToFile = useCallback(async () => {
@@ -127,12 +156,14 @@ export function QueryTab({ tab }: { tab: Tab }) {
   const profileQuery = () => {
     const stmt = editorRef.current?.getCurrentStatement() ?? "";
     if (!stmt || !tab.profileId) return;
-    openTab({
-      kind: "plan",
-      title: `Plan · ${tab.title}`,
-      profileId: tab.profileId,
-      payload: { sql: stmt, namespace: tab.payload.namespace },
-    });
+    withParams(stmt, (sql) =>
+      openTab({
+        kind: "plan",
+        title: `Plan · ${tab.title}`,
+        profileId: tab.profileId,
+        payload: { sql, namespace: tab.payload.namespace },
+      }),
+    );
   };
 
   return (
@@ -158,6 +189,47 @@ export function QueryTab({ tab }: { tab: Tab }) {
         >
           Run current
         </button>
+        <div className="relative">
+          <button
+            className={stopOnError ? btn : `${btn} text-amber-300`}
+            aria-expanded={showOptions}
+            title={stopOnError ? "How queries run" : "Scripts go on after an error"}
+            onClick={() => setShowOptions((v) => !v)}
+          >
+            Options ▾
+          </button>
+          {showOptions && (
+            <>
+              <div className="fixed inset-0 z-40" onMouseDown={() => setShowOptions(false)} />
+              <div className="absolute left-0 top-full z-50 mt-1 w-72 rounded border border-zinc-700 bg-zinc-900 p-2 text-xs text-zinc-200 shadow-2xl">
+                <label className="flex cursor-pointer items-start gap-2 rounded p-1 hover:bg-zinc-800">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={!stopOnError}
+                    onChange={(e) => updateSettings({ stopOnError: !e.target.checked })}
+                  />
+                  <span>
+                    Go on after an error
+                    <span className="block text-[11px] text-zinc-500">The remaining statements still run; failures are listed in Messages.</span>
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-start gap-2 rounded p-1 hover:bg-zinc-800">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={askParams}
+                    onChange={(e) => updateSettings({ askParams: e.target.checked })}
+                  />
+                  <span>
+                    Ask for :parameters
+                    <span className="block text-[11px] text-zinc-500">Write :name in a query and fill in its value when it runs.</span>
+                  </span>
+                </label>
+              </div>
+            </>
+          )}
+        </div>
         <button className={btn} onClick={explain} disabled={running} title="EXPLAIN current statement">
           Explain
         </button>
@@ -293,9 +365,32 @@ export function QueryTab({ tab }: { tab: Tab }) {
         </Panel>
         <Separator className="h-px bg-zinc-800 transition-colors data-[separator=hover]:bg-sky-600 data-[separator=active]:bg-sky-500" />
         <Panel id="result" minSize="15%">
-          <QueryResults tabId={tab.id} />
+          <QueryResults
+            tabId={tab.id}
+            editing={{
+              profileId: profile.id,
+              target: editTarget,
+              reload: async (sql) => {
+                await execute(sql);
+              },
+            }}
+          />
         </Panel>
       </Group>
+      {asking && (
+        <ParamsDialog
+          engine={profile.engine}
+          profileId={profile.id}
+          sql={asking.text}
+          names={asking.names}
+          onRun={(sql) => {
+            const { go } = asking;
+            setAsking(null);
+            go(sql);
+          }}
+          onClose={() => setAsking(null)}
+        />
+      )}
       {showExport && lastSql && tab.profileId && (
         <ExportDialog
           profileId={tab.profileId}

@@ -16,7 +16,9 @@ import {
 } from "@glideapps/glide-data-grid";
 import "@glideapps/glide-data-grid/dist/index.css";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { duplicateRowValues, editorKind, INSERT_LABELS, insertText, type InsertKind } from "../../lib/cellEditing";
+import { duplicateRowValues, editorKind, INSERT_LABELS, insertText, isGenerated, type InsertKind } from "../../lib/cellEditing";
+import { planPaste } from "../../lib/pasteCells";
+import { toggleDeletes } from "../../lib/rowChanges";
 import { makeFormatter, noFormatting } from "../../lib/format";
 import { sortIndicator, toggleSort, type SortKey } from "../../lib/gridSort";
 import { ipc } from "../../lib/ipc";
@@ -40,7 +42,7 @@ import { BINARY_TYPE } from "../transfer/InsertFilesDialog";
 import { CellInspector } from "./CellInspector";
 import { FilterPromptDialog, GridContextMenu, HeaderContextMenu, type QuickFilterEntry } from "./GridMenus";
 import { cellTints, gridDarkTheme, gridLightTheme } from "./gridTheme";
-import { formatCells, type CopyFormat } from "./clipboard";
+import { formatCells, pastedCells, type CopyFormat } from "./clipboard";
 
 export type { SortKey } from "../../lib/gridSort";
 
@@ -48,6 +50,11 @@ interface Props {
   tabId: string;
   /** Editable grids need the key columns to build WHERE clauses. */
   editable?: boolean;
+  /** Columns that cannot be written even though the grid is editable. */
+  readOnly?: ReadonlySet<string>;
+  /** Hidden columns, when the owner keeps them; else the grid does. */
+  hidden?: ReadonlySet<string>;
+  onHiddenChange?: (hidden: Set<string>) => void;
   /**
    * DataTab: the server-side sort keys, re-queried on change. Omitted
    * (QueryTab) ⇒ the grid sorts its loaded rows client-side instead.
@@ -85,11 +92,18 @@ function compareValues(a: DbValue, b: DbValue): number {
   return displayValue(a).localeCompare(displayValue(b), undefined, { numeric: true });
 }
 
+const NO_COLUMNS: ReadonlySet<string> = new Set();
+/** Pasting is handled here: the grid's own way asks for clipboard permission. */
+const KEYBINDINGS = { paste: false };
+
 const MENU_FILTER_OPS: QuickFilterOp[] = ["eq", "ne", "gt", "lt", "contains", "starts", "ends", "null", "notnull"];
 
 export function ResultGrid({
   tabId,
   editable = false,
+  readOnly = NO_COLUMNS,
+  hidden: hiddenProp,
+  onHiddenChange,
   sorts,
   onSortChange,
   readFullCell,
@@ -114,7 +128,9 @@ export function ResultGrid({
   const selectionRef = useRef<GridSelection | undefined>(undefined);
   selectionRef.current = selection;
   const [clientSorts, setClientSorts] = useState<SortKey[]>([]);
-  const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  const [ownHidden, setOwnHidden] = useState<ReadonlySet<string>>(NO_COLUMNS);
+  const hidden = hiddenProp ?? ownHidden;
+  const setHidden = onHiddenChange ?? setOwnHidden;
   const [menu, setMenu] = useState<{ x: number; y: number; col: number; row: number } | null>(null);
   const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number; col: number } | null>(null);
   const [prompt, setPrompt] = useState<{ column: string; type: string | undefined; initial: string } | null>(
@@ -173,10 +189,9 @@ export function ResultGrid({
   const totalRows = (result?.rows.length ?? 0) + edits.inserts.length;
 
   // Client-side sort (QueryTab): a display→physical row index map over the
-  // loaded rows. Editable grids never client-sort (they re-query), so edit
-  // indices stay aligned with physical rows.
+  // loaded rows. Edits are kept by physical row, and new rows stay at the end.
   const displayOrder = useMemo<number[] | null>(() => {
-    if (!result || editable || serverSort || clientSorts.length === 0) return null;
+    if (!result || serverSort || clientSorts.length === 0) return null;
     const keys = clientSorts
       .map((s) => ({ ci: result.columns.findIndex((c) => c.name === s.column), sign: s.dir === "asc" ? 1 : -1 }))
       .filter((k) => k.ci >= 0);
@@ -190,7 +205,7 @@ export function ResultGrid({
       return a - b;
     });
     return order;
-  }, [result, editable, serverSort, clientSorts]);
+  }, [result, serverSort, clientSorts]);
 
   const mapRow = useCallback(
     (displayRow: number) =>
@@ -279,6 +294,7 @@ export function ResultGrid({
         return { kind: GridCellKind.Text, data: "", displayData: "", allowOverlay: false };
       }
       const phys = mapRow(row);
+      const canEdit = editable && !readOnly.has(result.columns[physCol].name);
       const { v, edited } = cellValue(physCol, phys);
       const deleted = edits.deletes.includes(phys);
       const isMatch = activeMatch && activeMatch.col === col && activeMatch.row === row;
@@ -300,7 +316,7 @@ export function ResultGrid({
             kind: GridCellKind.Number,
             data: v.v,
             displayData: formatted ?? String(v.v),
-            allowOverlay: editable,
+            allowOverlay: canEdit,
             themeOverride,
           };
         case "Bool":
@@ -308,7 +324,7 @@ export function ResultGrid({
             kind: GridCellKind.Boolean,
             data: v.v,
             allowOverlay: false,
-            readonly: !editable,
+            readonly: !canEdit,
             themeOverride,
           };
         case "Null":
@@ -316,7 +332,7 @@ export function ResultGrid({
             kind: GridCellKind.Text,
             data: "",
             displayData: "NULL",
-            allowOverlay: editable,
+            allowOverlay: canEdit,
             themeOverride: themeOverride ?? tints.nullText,
           };
         default: {
@@ -327,13 +343,13 @@ export function ResultGrid({
             data: text,
             displayData: shown.length > 200 ? `${shown.slice(0, 200)}…` : shown,
             allowOverlay: true,
-            readonly: !editable,
+            readonly: !canEdit,
             themeOverride,
           };
         }
       }
     },
-    [visCols, result, totalRows, cellValue, mapRow, edits.deletes, editable, activeMatch, tints, format],
+    [visCols, result, totalRows, cellValue, mapRow, edits.deletes, editable, readOnly, activeMatch, tints, format],
   );
 
   const onCellEdited = useCallback(
@@ -341,8 +357,9 @@ export function ResultGrid({
       if (!result || !editable) return;
       const [col, row] = cell;
       const physCol = visCols[col];
-      if (physCol === undefined) return;
-      const orig = cellValue(physCol, row).v;
+      if (physCol === undefined || readOnly.has(result.columns[physCol].name)) return;
+      const physRow = mapRow(row);
+      const orig = cellValue(physCol, physRow).v;
       let v: DbValue;
       switch (newValue.kind) {
         case GridCellKind.Number: {
@@ -374,9 +391,9 @@ export function ResultGrid({
           }
         }
       }
-      writeCell(physCol, row, v);
+      writeCell(physCol, physRow, v);
     },
-    [result, editable, visCols, cellValue, writeCell],
+    [result, editable, readOnly, visCols, mapRow, cellValue, writeCell],
   );
 
   // ---- Typed editors (ENUM/SET, date/time, FK lookup) ----
@@ -395,7 +412,7 @@ export function ResultGrid({
       const physRow = mapRow(loc[1]);
       const name = result.columns[physCol].name;
       const column = colMeta(name);
-      if (!column) return undefined;
+      if (!column || readOnly.has(name)) return undefined;
       const fk = fkForColumn(meta.foreign_keys, name);
       const kind: EditTarget["kind"] | null =
         fk && fk.columns.length === 1 ? "fk" : editorKind(column, engine);
@@ -407,7 +424,7 @@ export function ResultGrid({
       };
       return { editor: EDITORS[kind], disablePadding: true, disableStyling: true };
     },
-    [editable, result, meta, engine, visCols, mapRow, colMeta, cellValue],
+    [editable, readOnly, result, meta, engine, visCols, mapRow, colMeta, cellValue],
   );
 
   const editCtx = useMemo<CellEditContextValue>(
@@ -461,27 +478,19 @@ export function ResultGrid({
   const onDelete = useCallback(
     (sel: GridSelection): boolean => {
       if (!result || !editable) return false;
-      const next: PendingEdits = structuredClone(edits);
       if (sel.rows.length > 0) {
-        for (const row of sel.rows) {
-          if (row >= result.rows.length) {
-            next.inserts.splice(row - result.rows.length, 1);
-          } else if (next.deletes.includes(row)) {
-            next.deletes = next.deletes.filter((r) => r !== row);
-          } else {
-            next.deletes.push(row);
-          }
-        }
-        setEdits(tabId, next);
+        setEdits(tabId, toggleDeletes(edits, result.rows.length, sel.rows.toArray().map(mapRow)));
         return false;
       }
+      const next: PendingEdits = structuredClone(edits);
       if (sel.current) {
         const { x, y, width, height } = sel.current.range;
         for (let c = x; c < x + width; c++) {
           const physCol = visCols[c];
           const name = physCol === undefined ? undefined : result.columns[physCol]?.name;
-          if (!name) continue;
-          for (let r = y; r < y + height; r++) {
+          if (!name || readOnly.has(name)) continue;
+          for (let dr = y; dr < y + height; dr++) {
+            const r = mapRow(dr);
             if (r >= result.rows.length) {
               const idx = r - result.rows.length;
               next.inserts[idx] = { ...(next.inserts[idx] ?? {}), [name]: NULL };
@@ -495,7 +504,7 @@ export function ResultGrid({
       }
       return false;
     },
-    [result, editable, edits, visCols, setEdits, tabId],
+    [result, editable, readOnly, edits, visCols, mapRow, setEdits, tabId],
   );
 
   // ---- Sorting & column visibility ----
@@ -519,15 +528,10 @@ export function ResultGrid({
 
   const hideColumn = useCallback(
     (name: string) => {
-      setHidden((h) => {
-        // Never hide the last visible column.
-        if (visCols.length <= 1) return h;
-        const next = new Set(h);
-        next.add(name);
-        return next;
-      });
+      // Never hide the last visible column.
+      if (visCols.length > 1) setHidden(new Set(hidden).add(name));
     },
-    [visCols.length],
+    [visCols.length, hidden, setHidden],
   );
 
   // ---- Context menu: collect the region to act on (physical rows/cols) ----
@@ -572,6 +576,7 @@ export function ResultGrid({
         const phys = mapRow(dr);
         for (const c of cols) {
           const name = result.columns[c].name;
+          if (readOnly.has(name)) continue;
           const v = valueOf(c);
           if (phys >= result.rows.length) {
             next.inserts[phys - result.rows.length] = {
@@ -586,7 +591,7 @@ export function ResultGrid({
       setEdits(tabId, next);
       setMenu(null);
     },
-    [result, editable, edits, collectRegion, mapRow, setEdits, tabId],
+    [result, editable, readOnly, edits, collectRegion, mapRow, setEdits, tabId],
   );
 
   /** What the open menu would insert: fixed when it opens, so the preview is what gets written. */
@@ -614,31 +619,21 @@ export function ResultGrid({
     (clickRow: number, withKeys: boolean) => {
       if (!result || !editable) return;
       const row = rowRecord(mapRow(clickRow));
+      for (const name of readOnly) delete row[name];
       const values = meta ? duplicateRowValues(row, meta.columns, withKeys) : row;
       const next: PendingEdits = structuredClone(edits);
       next.inserts.push(values);
       setEdits(tabId, next);
       setMenu(null);
     },
-    [result, editable, rowRecord, mapRow, meta, edits, setEdits, tabId],
+    [result, editable, readOnly, rowRecord, mapRow, meta, edits, setEdits, tabId],
   );
 
   const deleteRows = useCallback(
     (clickRow: number) => {
       if (!result || !editable) return;
       const { rows } = collectRegion(0, clickRow);
-      const next: PendingEdits = structuredClone(edits);
-      for (const dr of rows) {
-        const phys = mapRow(dr);
-        if (phys >= result.rows.length) {
-          next.inserts.splice(phys - result.rows.length, 1);
-        } else if (next.deletes.includes(phys)) {
-          next.deletes = next.deletes.filter((r) => r !== phys);
-        } else {
-          next.deletes.push(phys);
-        }
-      }
-      setEdits(tabId, next);
+      setEdits(tabId, toggleDeletes(edits, result.rows.length, rows.map(mapRow)));
       setMenu(null);
     },
     [result, editable, edits, collectRegion, mapRow, setEdits, tabId],
@@ -663,6 +658,10 @@ export function ResultGrid({
       setMenu(null);
       const physCol = visCols[col];
       if (!result || !editable || physCol === undefined) return;
+      if (readOnly.has(result.columns[physCol].name)) {
+        setNotice(`${result.columns[physCol].name} is not a column of the table, so it cannot be changed.`);
+        return;
+      }
       const physRow = mapRow(displayRow);
       const current = cellValue(physCol, physRow).v;
       const binary = current.t === "Bytes" || BINARY_TYPE.test(typeOf(physCol) ?? "");
@@ -678,8 +677,57 @@ export function ResultGrid({
         setNotice(`Load file: ${errorMessage(e)}`);
       }
     },
-    [result, editable, visCols, mapRow, cellValue, typeOf, writeCell],
+    [result, editable, readOnly, visCols, mapRow, cellValue, typeOf, writeCell],
   );
+
+  // ---- Paste ----
+  const paste = (cells: string[][]) => {
+    if (!result) return;
+    const sel = selectionRef.current;
+    const target = sel?.current
+      ? { col: sel.current.range.x, row: sel.current.range.y, width: sel.current.range.width, height: sel.current.range.height }
+      : sel && sel.rows.length > 0
+        ? { col: 0, row: sel.rows.first()!, width: 1, height: 1 }
+        : null;
+    if (!target) return;
+    const plan = planPaste(cells, target, {
+      columns: visCols.map((i) => {
+        const { name } = result.columns[i];
+        const type = typeOf(i);
+        const column = colMeta(name);
+        return { name, type, writable: !readOnly.has(name) && !BINARY_TYPE.test(type ?? "") && !(column && isGenerated(column)) };
+      }),
+      loadedRows: result.rows.length,
+      totalRows,
+      hasMore: result.has_more,
+    });
+    const next: PendingEdits = structuredClone(edits);
+    for (const { row, column, value } of plan.cells) {
+      const phys = mapRow(row);
+      if (phys >= result.rows.length) next.inserts[phys - result.rows.length][column] = value;
+      else next.updates[phys] = { ...next.updates[phys], [column]: value };
+    }
+    next.inserts.push(...plan.newRows);
+    setEdits(tabId, next);
+    setNotice(plan.notes.length > 0 ? `Paste: ${plan.notes.join(" ")}` : null);
+  };
+  const pasteRef = useRef(paste);
+  pasteRef.current = paste;
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!editable) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const focus = document.activeElement;
+      // Text boxes over the grid (cell editor, find) paste for themselves.
+      if (!e.clipboardData || !rootRef.current?.contains(focus) || focus instanceof HTMLInputElement || focus instanceof HTMLTextAreaElement) {
+        return;
+      }
+      e.preventDefault();
+      pasteRef.current(pastedCells(e.clipboardData));
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [editable]);
 
   // ---- Quick filters & foreign keys (context menu) ----
   const menuInfo = useMemo(() => {
@@ -759,6 +807,7 @@ export function ResultGrid({
   return (
     <CellEditContext.Provider value={editCtx}>
       <div
+        ref={rootRef}
         className="relative h-full min-h-0"
         onContextMenuCapture={(e) => {
           menuPos.current = { x: e.clientX, y: e.clientY };
@@ -782,6 +831,7 @@ export function ResultGrid({
           onColumnResize={(col, w) => setWidths((s) => ({ ...s, [col.id as string]: w }))}
           onDelete={editable ? onDelete : undefined}
           onKeyDown={onGridKeyDown}
+          keybindings={KEYBINDINGS}
           onCellContextMenu={(cell: Item, e: CellClickedEventArgs) => {
             e.preventDefault();
             setHeaderMenu(null);

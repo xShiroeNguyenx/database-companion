@@ -40,6 +40,9 @@ pub async fn execute_query(
     if let Some(query_text) = history_text {
         match &result {
             Ok(r) => {
+                let failed = r.errors.first().map(|e| {
+                    format!("{} statement(s) failed; statement {}: {}", r.errors.len(), e.index, e.message)
+                });
                 state
                     .history
                     .record(
@@ -48,8 +51,8 @@ pub async fn execute_query(
                         &query_text,
                         r.elapsed_ms as i64,
                         r.rows.len() as i64,
-                        "ok",
-                        None,
+                        if failed.is_some() { "error" } else { "ok" },
+                        failed.as_deref(),
                     )
                     .await
             }

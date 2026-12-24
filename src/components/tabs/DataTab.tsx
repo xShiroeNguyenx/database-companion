@@ -1,29 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../../lib/ipc";
 import { useConnections } from "../../stores/connections";
-import { editCount, emptyEdits, useResults } from "../../stores/results";
+import { useResults } from "../../stores/results";
 import { useSettings } from "../../stores/settings";
 import { useTree } from "../../stores/tree";
 import { useTabs, type Tab } from "../../stores/tabs";
 import { orderByClause, type SortKey } from "../../lib/gridSort";
 import { appendCondition, fkTargetNamespace } from "../../lib/quickFilter";
+import { rowKey, type RowMapping } from "../../lib/rowChanges";
+import { EMPTY_VIEW, fitView, hasFilter, type TableView } from "../../lib/tableView";
+import { readTableView, saveTableView } from "../../stores/tableViews";
 import { isNumericType, qualifiedName, quoteIdent as quote } from "../../lib/sqlLiteral";
-import type {
-  AppliedChanges,
-  DbValue,
-  EntityMeta,
-  Engine,
-  FkInfo,
-  QueryResult,
-  RowChange,
-} from "../../types/db";
-import { errorMessage, NULL } from "../../types/db";
+import type { DbValue, EntityMeta, Engine, FkInfo } from "../../types/db";
 import { ChartView } from "../chart/ChartView";
 import { DashboardView } from "../chart/DashboardView";
 import { ResultViewToggle, type ResultView } from "../chart/ResultViewToggle";
 import { ResultGrid } from "../grid/ResultGrid";
 import { ResultMeta } from "../grid/ResultMeta";
-import { btn, btnDanger, btnPrimary, ErrorBanner, Modal } from "../ui";
+import { useRowEditing } from "../grid/RowEditing";
+import { btn, btnPrimary } from "../ui";
 import { StopButton } from "../StopButton";
 import { ExportDialog } from "../transfer/ExportDialog";
 import { ImportDialog } from "../transfer/ImportDialog";
@@ -82,29 +77,32 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
 /** Browse + edit one table (Navicat data tab). */
 export function DataTab({ tab }: { tab: Tab }) {
   const profile = useConnections((s) => s.profiles.find((p) => p.id === tab.profileId));
-  const { setLoading, setResult, setFailure, setEdits } = useResults();
+  const { setLoading, setResult, setFailure } = useResults();
   const resultState = useResults((s) => s.byTab[tab.id]);
   const cacheMeta = useTree((s) => s.cacheMeta);
   const [meta, setMeta] = useState<EntityMeta | null>(null);
-  const [preview, setPreview] = useState<AppliedChanges | null>(null);
-  const [pendingChanges, setPendingChanges] = useState<RowChange[]>([]);
-  const [applyError, setApplyError] = useState<string | null>(null);
   const [showExport, setShowExport] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
-  const [where, setWhere] = useState(tab.payload.initialWhere ?? "");
-  const [orderBy, setOrderBy] = useState("");
-  const [sorts, setSorts] = useState<SortKey[]>([]);
+  // Opened to show certain rows (a foreign key): the filter kept for the table
+  // is neither used nor replaced.
+  const linkWhere = tab.payload.initialWhere;
+  const [kept] = useState<TableView>(() =>
+    tab.profileId && tab.payload.entity ? readTableView(tab.profileId, tab.payload.entity) : EMPTY_VIEW,
+  );
+  const keptFilters = linkWhere === undefined ? kept.colFilters : EMPTY_VIEW.colFilters;
+  const [where, setWhere] = useState(linkWhere ?? kept.where);
+  const [orderBy, setOrderBy] = useState(kept.orderBy);
+  const [sorts, setSorts] = useState<SortKey[]>(kept.sorts);
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set(kept.hidden));
   const [view, setView] = useState<ResultView>("table");
-  const [colFilters, setColFilters] = useState<Record<string, string>>({});
-  const [showFilters, setShowFilters] = useState(false);
+  const [colFilters, setColFilters] = useState<Record<string, string>>(keptFilters);
+  const [showFilters, setShowFilters] = useState(() => hasFilter({ ...EMPTY_VIEW, colFilters: keptFilters }));
+  const [showKept, setShowKept] = useState(() => linkWhere === undefined && hasFilter(kept));
   const [total, setTotal] = useState<number | null>(null);
   const [countPending, setCountPending] = useState(false);
 
   const entity = tab.payload.entity;
-  const edits = resultState?.edits ?? emptyEdits();
-  const nEdits = editCount(edits);
-
   const engine = profile?.engine ?? "sqlite";
 
   // Combined WHERE: manual box AND each non-empty per-column filter.
@@ -120,8 +118,16 @@ export function DataTab({ tab }: { tab: Tab }) {
 
   // Keep query inputs in a ref so `load` keeps a stable identity (the mount
   // effect must not refire per keystroke).
-  const filterRef = useRef({ where: "", orderBy: "" });
-  filterRef.current = { where: effectiveWhere, orderBy: effectiveOrderBy };
+  const viewRef = useRef<TableView>(EMPTY_VIEW);
+  viewRef.current = { where, orderBy, sorts, colFilters, hidden: [...hidden] };
+  /** What the rows on screen were read with: only a filter that worked is kept. */
+  const appliedRef = useRef<TableView | null>(null);
+  const keep = (v: TableView) => {
+    appliedRef.current = v;
+    if (!profile || !entity) return;
+    const filter = linkWhere === undefined ? v : readTableView(profile.id, entity);
+    saveTableView(profile.id, entity, { ...v, where: filter.where, colFilters: filter.colFilters });
+  };
 
   const loadCount = useCallback(
     async (whereClause: string) => {
@@ -155,16 +161,19 @@ export function DataTab({ tab }: { tab: Tab }) {
   );
 
   const load = useCallback(
-    async (override?: { where?: string; orderBy?: string }) => {
+    async (override?: Partial<TableView>) => {
       if (!profile || !entity) return;
-      const w = override?.where ?? filterRef.current.where;
-      const ob = override?.orderBy ?? filterRef.current.orderBy;
+      const asked = { ...viewRef.current, ...override };
       const query_id = crypto.randomUUID();
       setLoading(tab.id, query_id);
       try {
         const m = await ipc.describeEntity(profile.id, entity);
         setMeta(m);
         cacheMeta(profile.id, entity.name, m);
+        const v = fitView(asked, [...m.columns.map((c) => c.name), "rowid"]);
+        if (v.sorts.length < asked.sorts.length) setSorts(v.sorts);
+        const w = combineWhere(profile.engine, v.where, v.colFilters, m);
+        const ob = v.sorts.length > 0 ? orderByClause(profile.engine, v.sorts) : v.orderBy.trim();
         const sql = buildSelect(profile.engine, tab, m, w, ob);
         const result = await ipc.executeQuery(
           profile.id,
@@ -172,6 +181,7 @@ export function DataTab({ tab }: { tab: Tab }) {
           { namespace: entity.namespace, batch_size: useSettings.getState().batchSize, query_id },
         );
         setResult(tab.id, result);
+        keep(v);
         void loadCount(w);
       } catch (e) {
         setFailure(tab.id, e);
@@ -192,13 +202,23 @@ export function DataTab({ tab }: { tab: Tab }) {
     return [];
   }, [meta]);
 
+  const rowMap = useMemo<RowMapping>(
+    () => ({ keys: pkCols.map((c) => ({ result: c, column: c })), columnOf: (name) => name }),
+    [pkCols],
+  );
+  const editing = useRowEditing(
+    tab.id,
+    profile && entity ? { profileId: profile.id, entity, map: rowMap } : null,
+    () => load(),
+  );
+
   // Header click / header menu → new sort keys, re-queried server-side.
   const onSortChange = useCallback(
     (next: SortKey[]) => {
       setSorts(next);
-      void load({ orderBy: next.length > 0 ? orderByClause(engine, next) : orderBy.trim() });
+      void load({ sorts: next });
     },
-    [engine, orderBy, load],
+    [load],
   );
 
   // Quick filter from the grid: AND it onto the WHERE box and re-query.
@@ -206,15 +226,27 @@ export function DataTab({ tab }: { tab: Tab }) {
     (clause: string) => {
       const next = appendCondition(where, clause);
       setWhere(next);
-      void load({ where: combineWhere(engine, next, colFilters, meta) });
+      void load({ where: next });
     },
-    [where, engine, colFilters, meta, load],
+    [where, load],
   );
 
   const clearWhere = useCallback(() => {
     setWhere("");
-    void load({ where: combineWhere(engine, "", colFilters, meta) });
-  }, [engine, colFilters, meta, load]);
+    void load({ where: "" });
+  }, [load]);
+
+  const clearAllFilters = () => {
+    setShowKept(false);
+    setWhere("");
+    setColFilters({});
+    void load({ where: "", colFilters: {} });
+  };
+
+  const onHiddenChange = (next: Set<string>) => {
+    setHidden(next);
+    if (appliedRef.current) keep({ ...appliedRef.current, hidden: [...next] });
+  };
 
   // Foreign key → open the referenced table filtered to the parent row.
   const openTab = useTabs((s) => s.open);
@@ -234,15 +266,11 @@ export function DataTab({ tab }: { tab: Tab }) {
 
   const readFullCell = useCallback(
     (rowIndex: number, column: string): Promise<DbValue> => {
-      if (!profile || !entity) return Promise.reject(new Error("no connection"));
-      const r = resultState?.result as QueryResult;
-      const colIndex: Record<string, number> = {};
-      r.columns.forEach((c, i) => (colIndex[c.name] = i));
-      const pk: Record<string, DbValue> = {};
-      for (const c of pkCols) pk[c] = r.rows[rowIndex]?.[colIndex[c]] ?? NULL;
-      return ipc.readCell(profile.id, entity, column, pk);
+      const r = resultState?.result;
+      if (!profile || !entity || !r) return Promise.reject(new Error("no connection"));
+      return ipc.readCell(profile.id, entity, column, rowKey(r, rowIndex, rowMap));
     },
-    [profile, entity, resultState, pkCols],
+    [profile, entity, resultState, rowMap],
   );
 
   if (!profile || !entity) {
@@ -250,63 +278,6 @@ export function DataTab({ tab }: { tab: Tab }) {
   }
 
   const editable = pkCols.length > 0 && profile.engine !== "mongodb" && profile.engine !== "redis";
-
-  const buildChanges = (): RowChange[] => {
-    const r = resultState?.result as QueryResult;
-    const colIndex: Record<string, number> = {};
-    r.columns.forEach((c, i) => (colIndex[c.name] = i));
-    const pkOf = (row: number): Record<string, DbValue> => {
-      const pk: Record<string, DbValue> = {};
-      for (const c of pkCols) {
-        pk[c] = r.rows[row]?.[colIndex[c]] ?? NULL;
-      }
-      return pk;
-    };
-    const changes: RowChange[] = [];
-    for (const [rowStr, values] of Object.entries(edits.updates)) {
-      const row = Number(rowStr);
-      if (edits.deletes.includes(row)) continue;
-      changes.push({ op: "update", pk: pkOf(row), values });
-    }
-    for (const row of edits.deletes) {
-      if (row < r.rows.length) changes.push({ op: "delete", pk: pkOf(row), values: {} });
-    }
-    for (const ins of edits.inserts) {
-      if (Object.keys(ins).length > 0) changes.push({ op: "insert", pk: {}, values: ins });
-    }
-    return changes;
-  };
-
-  const previewChanges = async () => {
-    setApplyError(null);
-    try {
-      const changes = buildChanges();
-      if (changes.length === 0) return;
-      const p = await ipc.previewRowChanges(profile.id, entity, changes);
-      setPendingChanges(changes);
-      setPreview(p);
-    } catch (e) {
-      setApplyError(errorMessage(e));
-    }
-  };
-
-  const apply = async () => {
-    try {
-      await ipc.applyRowChanges(profile.id, entity, pendingChanges);
-      setPreview(null);
-      setPendingChanges([]);
-      await load();
-    } catch (e) {
-      setApplyError(errorMessage(e));
-      setPreview(null);
-    }
-  };
-
-  const addRow = () => {
-    const next = structuredClone(edits);
-    next.inserts.push({});
-    setEdits(tab.id, next);
-  };
 
   return (
     <div className="flex h-full flex-col">
@@ -316,7 +287,7 @@ export function DataTab({ tab }: { tab: Tab }) {
         </button>
         <StopButton tabId={tab.id} profileId={profile.id} />
         {editable && (
-          <button className={btn} onClick={addRow}>
+          <button className={btn} onClick={editing.addRow}>
             + Row
           </button>
         )}
@@ -343,23 +314,24 @@ export function DataTab({ tab }: { tab: Tab }) {
         {!editable && meta && (
           <span className="text-[11px] text-amber-500/80">no key — read-only</span>
         )}
-        {nEdits > 0 && (
-          <div className="ml-2 flex items-center gap-2 rounded bg-zinc-800/80 px-2 py-0.5">
-            <span className="text-[11px] text-emerald-400">{nEdits} pending change(s)</span>
-            <button className={btnPrimary} onClick={() => void previewChanges()}>
-              Apply…
-            </button>
-            <button className={btn} onClick={() => setEdits(tab.id, emptyEdits())}>
-              Discard
-            </button>
-          </div>
-        )}
+        {editing.bar}
         <span className="ml-auto text-[11px] text-zinc-600">
           {entity.namespace.database ?? entity.namespace.schema ?? ""} / {entity.name}
         </span>
       </div>
 
-      {applyError && <ErrorBanner message={applyError} />}
+      {editing.messages}
+      {showKept && where === kept.where && colFilters === keptFilters && (
+        <div className="flex items-center gap-3 border-b border-zinc-800 px-3 py-1 text-[11px] text-amber-400">
+          <span>Showing only some rows: the filter from last time is still on.</span>
+          <button className="underline hover:text-amber-200" onClick={clearAllFilters}>
+            Show all rows
+          </button>
+          <button className="ml-auto" aria-label="Dismiss" onClick={() => setShowKept(false)}>
+            ✕
+          </button>
+        </div>
+      )}
 
       <div className="flex items-center gap-2 border-b border-zinc-800 bg-zinc-950/40 px-2 py-1">
         <span className="text-[11px] text-zinc-500">WHERE</span>
@@ -415,7 +387,7 @@ export function DataTab({ tab }: { tab: Tab }) {
             className={btn}
             onClick={() => {
               setColFilters({});
-              void load({ where: where.trim() });
+              void load({ colFilters: {} });
             }}
           >
             Clear
@@ -433,6 +405,8 @@ export function DataTab({ tab }: { tab: Tab }) {
           <ResultGrid
             tabId={tab.id}
             editable={editable}
+            hidden={hidden}
+            onHiddenChange={onHiddenChange}
             sorts={sorts}
             onSortChange={onSortChange}
             readFullCell={pkCols.length ? readFullCell : undefined}
@@ -448,24 +422,7 @@ export function DataTab({ tab }: { tab: Tab }) {
         <ResultMeta tabId={tab.id} total={total} countPending={countPending} />
       )}
 
-      {preview && (
-        <Modal title="Review changes" wide onClose={() => setPreview(null)}>
-          <p className="mb-2 text-xs text-zinc-400">
-            The following statements will run in a transaction:
-          </p>
-          <pre className="max-h-[50vh] overflow-auto rounded bg-zinc-950 p-3 font-mono text-xs text-zinc-300">
-            {preview.statements.join(";\n")}
-          </pre>
-          <div className="mt-3 flex justify-end gap-2">
-            <button className={btn} onClick={() => setPreview(null)}>
-              Cancel
-            </button>
-            <button className={btnDanger} onClick={() => void apply()}>
-              Execute {pendingChanges.length} statement(s)
-            </button>
-          </div>
-        </Modal>
-      )}
+      {editing.dialog}
 
       {showExport && (
         <ExportDialog

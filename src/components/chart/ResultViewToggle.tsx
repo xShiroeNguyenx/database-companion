@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 export type ResultView = "table" | "chart" | "dashboard";
 
 const VIEWS: { key: ResultView; label: string }[] = [
@@ -10,9 +12,12 @@ const VIEWS: { key: ResultView; label: string }[] = [
 export function ResultViewToggle({
   view,
   onChange,
+  children,
 }: {
   view: ResultView;
   onChange: (v: ResultView) => void;
+  /** Shown after the switcher. */
+  children?: ReactNode;
 }) {
   return (
     <div className="flex shrink-0 items-center gap-1 border-b border-zinc-800 bg-zinc-950/60 px-2 py-0.5">
@@ -27,6 +32,7 @@ export function ResultViewToggle({
           {v.label}
         </button>
       ))}
+      {children}
     </div>
   );
 }

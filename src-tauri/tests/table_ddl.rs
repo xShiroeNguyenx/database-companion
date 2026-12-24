@@ -539,3 +539,161 @@ async fn postgres_copied_rows_move_the_sequence_and_maintenance_runs() {
     }
     t.sql(&format!("DROP SCHEMA {s} CASCADE")).await;
 }
+
+/// A script that goes on after errors: what works is done, what fails is
+/// listed, and a stop still ends it.
+async fn goes_on(t: &T, sleep: &str) {
+    let run = |text: &str, stop_on_error| {
+        let opts = ExecOpts { namespace: Some(t.ns.clone()), stop_on_error, ..Default::default() };
+        t.d.execute(QueryInput::Sql { text: text.into() }, opts, &t.s)
+    };
+    t.sql("CREATE TABLE go_on (id INT PRIMARY KEY)").await;
+    let script = "INSERT INTO go_on VALUES (1); SELECT * FROM nope; INSERT INTO go_on VALUES (1);
+        SELECT 7; INSERT INTO go_on VALUES (2); SELECT id FROM go_on ORDER BY id";
+    let r = run(script, false).await.unwrap();
+    assert_eq!(r.errors.iter().map(|e| e.index).collect::<Vec<_>>(), [2, 3]);
+    assert_eq!(r.errors[0].statement, "SELECT * FROM nope");
+    assert_eq!((r.rows.len(), r.prior_results.len()), (2, 1));
+
+    // The last statement fails, with and without rows to return.
+    for last in ["SELECT * FROM nope", "INSERT INTO go_on VALUES (1)"] {
+        let r = run(&format!("SELECT 7; {last}"), false).await.unwrap();
+        assert_eq!(r.errors.iter().map(|e| e.index).collect::<Vec<_>>(), [2], "{last}");
+        assert_eq!((r.columns.len(), r.prior_results.len()), (0, 1));
+    }
+
+    // One statement alone, or the default: the error itself.
+    assert!(run("SELECT * FROM nope", false).await.is_err());
+    assert!(run(script, true).await.is_err());
+
+    if !sleep.is_empty() {
+        cancels_going_on(t, &format!("{sleep}; INSERT INTO go_on VALUES (9)")).await;
+        assert_eq!(t.sql("SELECT id FROM go_on WHERE id = 9").await.len(), 0);
+    }
+}
+
+async fn cancels_going_on(t: &T, sql: &str) {
+    let token = t.s.start_query("q");
+    let opts = ExecOpts {
+        namespace: Some(t.ns.clone()),
+        token: Some(token.clone()),
+        stop_on_error: false,
+        ..Default::default()
+    };
+    let (res, _) = tokio::join!(t.d.execute(QueryInput::Sql { text: sql.into() }, opts, &t.s), async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        token.cancel();
+        if let Some(CancelTarget::Backend(id)) = token.target() {
+            t.d.cancel_backend(id).await.unwrap();
+        }
+    });
+    assert!(matches!(res, Err(AppError::Cancelled)), "{res:?}");
+}
+
+/// The statements `src/lib/dropObjects.ts` writes, on tables that refer to
+/// each other. `q` is the namespace prefix.
+async fn drops_and_empties(t: &T, empty: &[&str], drop: &[&str]) {
+    let own = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    t.sql("CREATE TABLE parent (id INT PRIMARY KEY)").await;
+    t.sql("CREATE TABLE child (id INT PRIMARY KEY, p INT, FOREIGN KEY (p) REFERENCES parent (id))").await;
+    t.sql("INSERT INTO parent VALUES (1); INSERT INTO child VALUES (1, 1)").await;
+    t.d.apply_ddl(own(empty)).await.unwrap();
+    assert_eq!(t.sql("SELECT id FROM parent UNION ALL SELECT id FROM child").await.len(), 0);
+    t.d.apply_ddl(own(drop)).await.unwrap();
+    let left = t.d.entities(&t.ns).await.unwrap();
+    assert!(left.iter().all(|e| e.name != "parent" && e.name != "child"), "{left:?}");
+}
+
+#[tokio::test]
+async fn sqlite_script_goes_on_and_tables_are_dropped() {
+    let t = sqlite("go_on").await;
+    goes_on(&t, "").await;
+    let around = |a: &'static str, b: &'static str| ["PRAGMA foreign_keys = off", "BEGIN", a, b, "COMMIT", "PRAGMA foreign_keys = on"];
+    drops_and_empties(
+        &t,
+        &around("DELETE FROM \"parent\"", "DELETE FROM \"child\""),
+        &around("DROP TABLE \"parent\"", "DROP TABLE \"child\""),
+    )
+    .await;
+    for _ in 0..4 {
+        assert_eq!(t.sql("PRAGMA foreign_keys").await[0][0], DbValue::Int(1));
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a throwaway server: DBC_TEST_MYSQL_PORT"]
+async fn mysql_script_goes_on_and_tables_are_dropped() {
+    let t = mysql().await;
+    goes_on(&t, "SELECT SLEEP(10)").await;
+    drops_and_empties(
+        &t,
+        &[
+            "SET foreign_key_checks = 0",
+            "TRUNCATE TABLE `dbc_ddl_test`.`parent`",
+            "TRUNCATE TABLE `dbc_ddl_test`.`child`",
+        ],
+        &["SET foreign_key_checks = 0", "DROP TABLE `dbc_ddl_test`.`parent`, `dbc_ddl_test`.`child`"],
+    )
+    .await;
+    for _ in 0..4 {
+        assert_eq!(t.sql("SELECT @@foreign_key_checks = 1").await[0][0], DbValue::Int(1));
+    }
+    t.sql("CREATE TABLE d (id INT)").await;
+    for (kind, create) in [
+        ("VIEW", "CREATE VIEW x AS SELECT 1"),
+        ("PROCEDURE", "CREATE PROCEDURE x() SELECT 1"),
+        ("FUNCTION", "CREATE FUNCTION x() RETURNS INT DETERMINISTIC RETURN 1"),
+        ("TRIGGER", "CREATE TRIGGER x BEFORE INSERT ON d FOR EACH ROW SET NEW.id = 1"),
+        ("EVENT", "CREATE EVENT x ON SCHEDULE EVERY 1 DAY DO SELECT 1"),
+    ] {
+        t.d.apply_ddl(vec![format!("USE `{DB}`"), create.into()]).await.unwrap();
+        t.d.apply_ddl(vec![format!("DROP {kind} `{DB}`.`x`")]).await.unwrap_or_else(|e| panic!("{kind}: {e}"));
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a throwaway server: DBC_TEST_PG_PORT"]
+async fn postgres_script_goes_on_and_objects_are_dropped() {
+    let mut t = postgres().await;
+    t.sql(&format!("DROP SCHEMA IF EXISTS {DB} CASCADE; CREATE SCHEMA {DB}")).await;
+    t.ns = NamespacePath { schema: Some(DB.into()), ..Default::default() };
+    goes_on(&t, "SELECT pg_sleep(10)").await;
+    drops_and_empties(
+        &t,
+        &["TRUNCATE TABLE \"dbc_ddl_test\".\"parent\", \"dbc_ddl_test\".\"child\""],
+        &["DROP TABLE \"dbc_ddl_test\".\"parent\", \"dbc_ddl_test\".\"child\""],
+    )
+    .await;
+    t.sql("CREATE TABLE \"D t\" (id INT)").await;
+    t.sql("CREATE FUNCTION \"F x\"(a INT, b TEXT DEFAULT 'z') RETURNS INT LANGUAGE sql AS 'SELECT 1'").await;
+    t.sql("CREATE FUNCTION \"F x\"(VARIADIC a INT[]) RETURNS INT LANGUAGE sql AS 'SELECT 1'").await;
+    t.sql("CREATE PROCEDURE pr(INOUT a INT) LANGUAGE sql AS 'SELECT 1'").await;
+    t.sql("CREATE FUNCTION trg() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'").await;
+    t.sql("CREATE TRIGGER tr BEFORE INSERT ON \"D t\" FOR EACH ROW EXECUTE FUNCTION trg()").await;
+    // The same lookups as dropTargetsSql.
+    let routines = |name: &str, kind: &str| {
+        format!(
+            "SELECT format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) \
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = '{DB}' AND p.proname = '{name}' AND p.prokind = '{kind}' ORDER BY 1"
+        )
+    };
+    let trigger = format!(
+        "SELECT format('%I ON %I.%I', t.tgname, n.nspname, c.relname) \
+         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = '{DB}' AND t.tgname = 'tr' AND NOT t.tgisinternal ORDER BY 1"
+    );
+    for (kind, lookup, count) in [
+        ("TRIGGER", trigger, 1),
+        ("PROCEDURE", routines("pr", "p"), 1),
+        ("FUNCTION", routines("F x", "f"), 2),
+    ] {
+        let found = t.sql(&lookup).await;
+        assert_eq!(found.len(), count, "{kind}");
+        for row in found {
+            let DbValue::Text(target) = &row[0] else { panic!("{row:?}") };
+            t.d.apply_ddl(vec![format!("DROP {kind} {target}")]).await.unwrap_or_else(|e| panic!("{target}: {e}"));
+        }
+        assert_eq!(t.sql(&lookup).await.len(), 0);
+    }
+}

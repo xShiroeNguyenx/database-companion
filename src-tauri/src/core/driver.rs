@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use serde::Serialize;
 
@@ -217,6 +219,14 @@ pub trait Connection: Send + Sync {
     ) -> Result<u64, AppError> {
         let _ = (entity, columns, rows, on_dup);
         Err(AppError::Unsupported("bulk import".into()))
+    }
+
+    /// A second connection for work that moves rows between servers or files.
+    /// On it instants read and write as UTC, so they do not depend on either
+    /// server's time zone. `None`: this engine's values already carry their
+    /// zone, use the normal connection. The caller closes it.
+    async fn open_utc(&self) -> Result<Option<Arc<dyn Connection>>, AppError> {
+        Ok(None)
     }
 
     /// Tear down pools/clients.

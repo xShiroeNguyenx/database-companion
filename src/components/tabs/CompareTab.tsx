@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ipc } from "../../lib/ipc";
+import { quoteIdent } from "../../lib/sqlLiteral";
+import { scriptStatements } from "../../lib/tableDef";
 import { useConnections } from "../../stores/connections";
 import { confirmAction } from "../../stores/settings";
 import { useSettings } from "../../stores/settings";
@@ -114,9 +116,19 @@ export function CompareTab({ tab }: { tab: Tab }) {
     setBusy(true);
     setError(null);
     try {
-      const text = script.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").trim();
-      if (!text) return;
-      await ipc.executeQuery(dst.profileId, { kind: "Sql", text }, { namespace: dst.ns });
+      const engine = profiles.find((p) => p.id === dst.profileId)?.engine;
+      if (engine === "mysql" || engine === "mariadb") {
+        // The script may set the time zone. applyDdl then uses a connection of
+        // its own, so later queries keep the server's.
+        const statements = scriptStatements(script, engine);
+        if (!statements.length) return;
+        const use = dst.ns?.database ? [`USE ${quoteIdent(engine, dst.ns.database)}`] : [];
+        await ipc.applyDdl(dst.profileId, [...use, ...statements]);
+      } else {
+        const text = script.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").trim();
+        if (!text) return;
+        await ipc.executeQuery(dst.profileId, { kind: "Sql", text }, { namespace: dst.ns });
+      }
       setApplied("Sync applied. Re-compare to verify.");
     } catch (e) {
       setError(errorMessage(e));

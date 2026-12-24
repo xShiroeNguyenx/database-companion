@@ -17,7 +17,9 @@ import { TransferDialog } from "../transfer/TransferDialog";
 import { objectTemplate, templateKinds, type RoutineKind } from "../../lib/dbObjects";
 import { CreateDatabaseDialog, RunRoutineDialog } from "./ObjectDialogs";
 import { bulkOpsFor, formatBytes, maintenanceOps, statementTemplate, type StatementKind } from "../../lib/dbTools";
+import { DROP_KINDS, droppableNamespace } from "../../lib/dropObjects";
 import { CopyTableDialog } from "./CopyTableDialog";
+import { DropNamespaceDialog, DropObjectDialog, DropTablesDialog } from "./DropDialogs";
 import { MaintenanceDialog } from "./MaintenanceDialog";
 import { BulkEditDialog } from "./BulkEditDialog";
 import { GenerateDataDialog } from "./GenerateDataDialog";
@@ -105,6 +107,12 @@ export function SchemaTree() {
   const [copyFor, setCopyFor] = useState<{ profile: ConnectionProfile; namespace: NamespacePath; table: string } | null>(
     null,
   );
+  const [dropFor, setDropFor] = useState<
+    | { profile: ConnectionProfile; namespace: NamespacePath; what: "object"; entity: Entity }
+    | { profile: ConnectionProfile; namespace: NamespacePath; what: "tables" }
+    | { profile: ConnectionProfile; namespace: NamespacePath; what: "namespace"; name: string }
+    | null
+  >(null);
   const [flushFor, setFlushFor] = useState<ConnectionProfile | null>(null);
   const [infoFor, setInfoFor] = useState<ConnectionProfile | null>(null);
   /** Profiles whose hidden databases are shown anyway. */
@@ -512,6 +520,29 @@ export function SchemaTree() {
               },
             ]
           : []),
+        ...(caps?.ddl && sqlEngine(p)
+          ? [
+              {
+                label: "Drop or empty tables…",
+                danger: true,
+                action: () =>
+                  void tree
+                    .loadEntities(p.id, ns)
+                    .then(() => setDropFor({ profile: p, namespace: ns, what: "tables" }))
+                    .catch(showError),
+              },
+            ]
+          : []),
+        ...(caps?.ddl && droppableNamespace(p.engine, ns)
+          ? [
+              {
+                label: p.engine === "postgres" ? "Drop schema…" : "Drop database…",
+                danger: true,
+                action: () =>
+                  setDropFor({ profile: p, namespace: ns, what: "namespace", name: droppableNamespace(p.engine, ns)! }),
+              },
+            ]
+          : []),
         ...pluginItems("namespace", p, ns),
         ...(p.engine === "sqlite" &&
         ns.database &&
@@ -677,6 +708,15 @@ export function SchemaTree() {
                   label: op.label,
                   action: () => openMaintenance(p, ns, op.sql),
                 })),
+              },
+            ]
+          : []),
+        ...(caps?.ddl && DROP_KINDS.includes(entity.kind)
+          ? [
+              {
+                label: `Drop ${entity.kind}…`,
+                danger: true,
+                action: () => setDropFor({ profile: p, namespace: ns, what: "object", entity }),
               },
             ]
           : []),
@@ -1144,6 +1184,51 @@ export function SchemaTree() {
           }}
         />
       )}
+      {dropFor &&
+        (() => {
+          const { profile, namespace } = dropFor;
+          const onClose = () => setDropFor(null);
+          const reload = () => {
+            void tree.loadEntities(profile.id, namespace).catch(showError);
+            void tree.loadSizes(profile.id, profile.engine, namespace);
+          };
+          if (dropFor.what === "object") {
+            return (
+              <DropObjectDialog
+                profile={profile}
+                namespace={namespace}
+                kind={dropFor.entity.kind}
+                name={dropFor.entity.name}
+                onChanged={reload}
+                onClose={onClose}
+              />
+            );
+          }
+          if (dropFor.what === "tables") {
+            return (
+              <DropTablesDialog
+                profile={profile}
+                namespace={namespace}
+                tables={(tree.entities[nsKey(profile.id, namespace)] ?? [])
+                  .filter((e) => e.kind === "table")
+                  .map((e) => e.name)}
+                onChanged={reload}
+                onClose={onClose}
+              />
+            );
+          }
+          return (
+            <DropNamespaceDialog
+              profile={profile}
+              name={dropFor.name}
+              onChanged={() => {
+                tree.clearProfile(profile.id);
+                void tree.loadNamespaces(profile.id).catch(showError);
+              }}
+              onClose={onClose}
+            />
+          );
+        })()}
       {flushFor && <FlushDialog profile={flushFor} onClose={() => setFlushFor(null)} />}
       {infoFor && <ConnectionInfoDialog profile={infoFor} onClose={() => setInfoFor(null)} />}
       {createDbFor && (

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ColumnDef, TableDef } from "../types/db";
 import {
   adaptForTarget, creationOrder, emptyColumn, emptyTable, formatIndexColumns, moveItem, parseIndexColumns,
-  removeColumn, renameColumn, sameStructure, scriptStatements, tableProblems, unquotedDefault,
+  removeColumn, renameColumn, sameStructure, scriptStatements, syncSession, tableProblems, unquotedDefault,
 } from "./tableDef";
 
 const col = (name: string, patch: Partial<ColumnDef> = {}): ColumnDef => ({
@@ -100,6 +100,16 @@ describe("structure sync", () => {
       table({ name, foreign_keys: refs.map((r) => ({ name: r, columns: ["a"], ref_table: r, ref_columns: ["id"] })) });
     expect(creationOrder([t("c", "b"), t("b", "a"), t("a")]).map((d) => d.name)).toEqual(["a", "b", "c"]);
     expect(creationOrder([t("x", "y"), t("y", "x")])).toHaveLength(2);
+  });
+
+  it("runs a sync script in UTC when a TIMESTAMP default is a literal", () => {
+    const plan = (data_type: string, def: string) =>
+      ({ kind: "Create" as const, namespace: {}, table: table({ columns: [col("a", { data_type, default: def })] }) });
+    const literal = plan("timestamp(3)", "'2026-01-01 00:00:00.000'");
+    expect(syncSession("mariadb", [literal])).toBe("SET time_zone = '+00:00';");
+    expect(syncSession("postgres", [literal])).toBeNull();
+    expect(syncSession("mysql", [plan("timestamp", "current_timestamp()"), plan("datetime", "'2026-01-01 00:00:00'")])).toBeNull();
+    expect(syncSession("mysql", [{ kind: "Drop", namespace: {}, name: "t" }])).toBeNull();
   });
 
   it("splits a script without breaking on quoted semicolons", () => {

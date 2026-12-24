@@ -117,6 +117,8 @@ export interface ExecOpts {
   query_id?: string;
   /** Long texts and binaries come whole instead of as previews. */
   full_values?: boolean;
+  /** false: a script goes on after a failure and lists it in `errors`. */
+  stop_on_error?: boolean;
 }
 
 export interface ColumnMeta {
@@ -141,6 +143,8 @@ export interface QueryResult {
   elapsed_ms: number;
   messages: string[];
   prior_results?: StaticResult[];
+  /** Statements that failed while the script went on. */
+  errors?: { index: number; statement: string; message: string }[];
 }
 
 export interface Page {

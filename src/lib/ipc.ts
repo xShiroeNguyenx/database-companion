@@ -99,7 +99,10 @@ export const ipc = {
       profileId,
       describeInput(input),
       () => invoke<QueryResult>("execute_query", { profileId, input, opts: opts ?? null }),
-      { rowsOf: (r) => (r.columns.length > 0 ? r.rows.length : r.affected_rows) },
+      {
+        rowsOf: (r) => (r.columns.length > 0 ? r.rows.length : r.affected_rows),
+        errorOf: (r) => r.errors?.map((e) => `statement ${e.index}: ${e.message}`).join("\n"),
+      },
     ),
   /** Stop a query started with `opts.query_id`; false = it had already ended. */
   cancelQuery: (profileId: string, queryId: string) =>

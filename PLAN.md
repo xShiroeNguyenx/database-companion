@@ -654,4 +654,20 @@ SQL help từ server, tuỳ biến highlighter, mở CLI, SQLCipher.
 
 Test sống: `tests/table_ddl.rs` (`--ignored`, cần server vứt đi; xem đầu file).
 
-Còn nợ: sqlx đặt `time_zone = '+00:00'` cho mọi connection MySQL, nên `NOW()` và cột TIMESTAMP hiện theo UTC.
+**Múi giờ MySQL (ship trong v1.4.0).** Connection thường dùng múi giờ server (`.timezone(None)`); TIMESTAMP decode thành giờ
+địa phương, không offset (MariaDB strict từ chối offset). Dump, transfer, compare, structure sync chạy trên pool riêng
+ở UTC (`Connection::open_utc`), không đặt `SET time_zone` lên pool chính. Dump cũ nhận bằng dòng đầu file
+(`is_own_dump`) và restore ở UTC. Test sống: `tests/mysql_time_zone.rs`, cần hai server khác múi giờ.
+
+---
+
+## M8 — Bắt kịp HeidiSQL, đợt 3 (v1.4.0 — 2026-12-24) ✅ DONE (CHƯA test trong app Tauri thật, chưa thử MySQL 8 thật)
+
+1. **Sửa kết quả truy vấn.** `lib/editableResult.ts` chỉ cho sửa khi chắc chắn là `SELECT … FROM <một bảng>` thuần,
+   có đủ khoá chính. Script có `USE`/`SET`/DDL thì chỉ đọc. Lưu xong chỉ chạy lại câu SELECT cuối.
+   `components/grid/RowEditing.tsx` dùng chung cho tab bảng và kết quả truy vấn.
+2. **Xoá object từ cây.** `lib/dropObjects.ts` sinh SQL, `components/tree/DropDialogs.tsx`; database/schema phải gõ tên.
+3. **Dán vùng ô.** `lib/pasteCells.ts`; bắt sự kiện `paste` của window vì WebView chưa bật quyền đọc clipboard.
+4. **Tham số `:name`.** `lib/queryParams.ts` thay thành literal theo dialect, bỏ qua chuỗi, comment và `::` của PostgreSQL.
+5. **Nhớ cách xem bảng.** `stores/tableViews.ts`, nằm ở localStorage, không vào workspace export vì bộ lọc có thể chứa dữ liệu.
+6. **Chạy tiếp khi lỗi.** `ExecOpts.stop_on_error`, `QueryResult.errors`; mất kết nối hoặc bấm Stop thì vẫn dừng.

@@ -1,5 +1,21 @@
 import type { DbValue } from "../../types/db";
 import { displayValue } from "../../types/db";
+import { parseTsv } from "../../lib/pasteCells";
+
+/**
+ * The cells on the clipboard. A copy made in a grid also carries the raw
+ * values; its plain text is what was shown (long texts cut, NULL spelled out).
+ */
+export function pastedCells(data: DataTransfer): string[][] {
+  const html = data.getData("text/html");
+  if (html.includes("gdg-raw-value")) {
+    const rows = new DOMParser().parseFromString(html, "text/html").querySelectorAll("table tr");
+    const cells = [...rows].map((r) => [...r.querySelectorAll("td")].map((c) => c.getAttribute("gdg-raw-value") ?? c.textContent ?? ""));
+    if (cells.length > 0) return cells;
+  }
+  const text = data.getData("text/plain");
+  return text === "" ? [] : parseTsv(text);
+}
 
 export type CopyFormat = "csv" | "tsv" | "json" | "sql";
 

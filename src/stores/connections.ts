@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { ipc } from "../lib/ipc";
 import type { Capabilities, ConnectionProfile } from "../types/db";
 import { errorMessage } from "../types/db";
+import { forgetProfileViews } from "./tableViews";
 
 interface ConnState {
   connected: boolean;
@@ -56,6 +57,7 @@ export const useConnections = create<ConnectionsStore>((set, get) => ({
     const states = { ...get().states };
     delete states[id];
     set({ profiles, states });
+    forgetProfileViews(id);
   },
 
   connect: async (id, password, sshSecret) => {

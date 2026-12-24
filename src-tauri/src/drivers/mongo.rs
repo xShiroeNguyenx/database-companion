@@ -149,6 +149,7 @@ async fn stream_cursor(
         elapsed_ms: started.elapsed().as_millis() as u64,
         messages: vec![],
         prior_results: vec![],
+        errors: vec![],
     })
 }
 

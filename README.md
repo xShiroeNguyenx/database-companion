@@ -6,7 +6,7 @@
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![Engines](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![Version](https://img.shields.io/badge/version-1.3.0-success)
+![Version](https://img.shields.io/badge/version-1.4.0-success)
 ![Stack](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -37,6 +37,7 @@ Built on **Tauri 2**, it ships as a small native desktop application for Windows
 ### Schema browsing
 - **Object tree** — databases/schemas → tables, views, procedures, functions, triggers, events (grouped into folders), with lazy loading and a search box.
 - **Introspection per engine** — `information_schema`/`pg_catalog`, SQLite `pragma`, MongoDB `listCollections` (with sampled/inferred fields), and Redis `SCAN` (never `KEYS *`), with Redis keys grouped by the `:` separator.
+- **Drop from the tree** — views, routines, triggers, events, databases, schemas, or several tables at once, with the SQL shown first.
 - **Table info** — row count, size, engine, collation, and other metadata at a glance.
 
 ### SQL editor
@@ -47,12 +48,15 @@ Built on **Tauri 2**, it ships as a small native desktop application for Windows
 - **Stop** — ends a running query on the server.
 - **EXPLAIN** — one click wraps the current statement in the engine‑appropriate plan command.
 - **Query profiling** — **Profile** opens a visual plan tree: a heat bar per step showing its own share of the plan's cost, measured timings via `ANALYZE` on PostgreSQL and MySQL/MariaDB, and a flag when the planner's row estimate is off by more than 10×.
+- **Query parameters** — write `:name` and fill in the value when the query runs.
+- **Go on after an error** — optionally run the rest of a script and list what failed.
 - **Productivity** — find & replace, **Format SQL** (`sql-formatter`), save to `.sql` (`Ctrl+S`), and reusable snippets.
 
 ### Result grid
 - **Canvas‑rendered grid** (`glide-data-grid`) that stays smooth across hundreds of thousands of rows.
 - **Backend cursor pagination** — the first page returns immediately; scrolling near the end streams the next batch. Cursors live in the Rust core, so large result sets never overwhelm the UI.
 - **Sort & filter** — click a header to sort, **Shift+click** to add more sort keys; per‑column filters, a total‑row `COUNT(*)`, and **quick filters** from any cell (`=`, `≠`, `>`, `<`, contains, starts/ends with, `IS [NOT] NULL`, `IN` from a pasted list).
+- **Remembered views** — each table keeps its filter, sort order and hidden columns.
 - **Hide columns** from the header menu, and **follow a foreign key** from a cell to the referenced row.
 - **Copy** any selection as CSV / TSV / JSON / SQL `INSERT`, with cell/row context menus (Set NULL, duplicate, delete).
 - **Cell inspector** for long text, JSON, and binary values — including a hex view, image detection, a *"load full value"* action for truncated cells, and **save to file**.
@@ -60,6 +64,8 @@ Built on **Tauri 2**, it ships as a small native desktop application for Windows
 - **Dashboards** — arrange several charts over the same result set; saved per tab and restored with the workspace.
 
 ### Safe data editing
+- **Editable query results** — the result of a `SELECT` from one table with its primary key can be edited too.
+- **Paste from a spreadsheet** — a block of cells fills the grid from the selected cell, adding rows as needed.
 - **Inline editing** of cells, plus insert/delete rows — every change is buffered and shown as a **SQL preview** before running inside a transaction.
 - **Primary‑key aware** — the driver generates parameterized `UPDATE … WHERE pk = ?` statements; tables without a key are read‑only (SQLite falls back to `rowid`).
 - **Typed editors** — dropdowns for ENUM, checklists for SET, date/time pickers, and a searchable **foreign‑key lookup**; **load a file** into a BLOB/text cell; **duplicate a row** with or without its keys.
@@ -203,7 +209,7 @@ See [PLAN.md](PLAN.md) for the full technical design and rationale.
 ## Roadmap & changelog
 
 - **[ROADMAP.md](ROADMAP.md)** — shipped milestones and what's under consideration next.
-- **[CHANGELOG.md](CHANGELOG.md)** — version history (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0).
+- **[CHANGELOG.md](CHANGELOG.md)** — version history (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0).
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — writing a plugin manifest.
 - **[docs/UPDATES.md](docs/UPDATES.md)** — enabling in‑app updates for your own builds.
 

@@ -60,7 +60,7 @@ Bắt kịp những tính năng HeidiSQL có, ở những gì dùng hằng ngày
 - **Kết nối & quản trị** — thư mục connection, startup script, query timeout, ping giữ kết nối, ẩn database, chứng chỉ client SSL, sửa biến server, FLUSH, mật khẩu user, SQLite ATTACH.
 - **Cập nhật trong app** — đã bật, bản phát hành được ký và đăng trên GitHub.
 
-### ✅ v1.3.0 — Designer đầy đủ, quyền user & form cho object *(hiện tại)*
+### ✅ v1.3.0 — Designer đầy đủ, quyền user & form cho object
 Đợt bắt kịp HeidiSQL thứ hai.
 
 - **Trình thiết kế bảng** — mọi thuộc tính của cột, index, khoá ngoại, CHECK và bảng, không mất gì khi đổi bảng.
@@ -69,6 +69,15 @@ Bắt kịp những tính năng HeidiSQL có, ở những gì dùng hằng ngày
 - **Object database** — form cho view, routine, trigger và event; chép bảng với phần cấu trúc và dòng tự chọn; bảo trì nhiều bảng cùng lúc.
 - **Dữ liệu** — import CSV bỏ qua hoặc ghi đè dòng đã có, mỗi file một dòng vào cột BLOB, sinh sẵn câu SQL và giá trị ô.
 - **Không gian làm việc** — đổi tên và đóng hàng loạt tab, gập code, phím tắt tuỳ biến, SQL log ghi ra đĩa.
+
+### ✅ v1.4.0 — Sửa kết quả truy vấn, tham số & múi giờ an toàn hơn *(hiện tại)*
+Đợt bắt kịp HeidiSQL thứ ba.
+
+- **Kết quả truy vấn** sửa được khi lấy từ một bảng và có đủ khoá chính.
+- **Tab truy vấn** — tham số `:name`, và tuỳ chọn chạy tiếp khi gặp lỗi.
+- **Lưới** — dán từ bảng tính; mỗi bảng nhớ bộ lọc, thứ tự sắp xếp và cột ẩn.
+- **Cây schema** — xoá view, routine, trigger, event, database, schema và nhiều bảng cùng lúc.
+- **Múi giờ MySQL** — connection theo server; dump và transfer giữ đúng thời điểm giữa các server.
 
 ---
 

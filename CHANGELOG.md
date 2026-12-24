@@ -6,6 +6,29 @@ All notable changes to Database Companion are documented here. The format is bas
 
 ---
 
+## [1.4.0] — 2026-12-24
+
+Edit data right in a query result, drop objects from the tree, paste from a spreadsheet, and use parameters in queries. MySQL and MariaDB connections now use the server's time zone.
+
+### Added
+- **Edit query results** — the result of a plain `SELECT` from one table can be edited like the table itself, with the same SQL preview, when it includes the whole primary key. Other results stay read‑only and say why.
+- **Drop objects from the tree** — views, procedures, functions, triggers, events, databases and schemas, and several tables at once (drop or empty). The SQL is shown first; dropping a database or schema also asks for its name.
+- **Paste a block of cells** from Excel or another spreadsheet into the grid. Rows past the end become new rows, and nothing is saved until you apply the changes.
+- **Query parameters** — write `:name` in a query and fill in the value when it runs, with a preview of what goes into the SQL.
+- **Table views are remembered** — filter, sort order and hidden columns come back when the table is opened again, with a notice when a saved filter is active.
+- **Go on after an error** — an option in query tabs that runs the remaining statements of a script and lists the failures in *Messages*.
+
+### Changed
+- **Dumps, data transfer, data compare and structure sync work in UTC**, so a `TIMESTAMP` stays the same moment between servers in different time zones. Dump files set the time zone themselves, as mysqldump does. Dumps made by earlier versions are recognised and restored as UTC.
+- Exports from a grid or a query (CSV, Excel, SQL…) hold `TIMESTAMP` values in the server's time zone, as shown. To move data to a server in another time zone, use a dump or data transfer.
+
+### Fixed
+- **`NOW()` and `TIMESTAMP` columns follow the server's time zone** on MySQL/MariaDB. The app used to set every connection to UTC, so `NOW()` written into a `DATETIME` column was off by the server's offset. A `SET time_zone` in the startup script still wins, and is no longer needed just to undo this.
+- **`TIMESTAMP` values are written without an offset.** MariaDB in strict mode refused the old form (`2026-01-01T00:00:00+00:00`), so editing, restoring or transferring such a column could fail.
+- Dumps of a MySQL/MariaDB database with scheduled events contained the SQL mode instead of the event, and the definition of an event could not be opened. Events now also keep their own time zone.
+
+---
+
 ## [1.3.0] — 2026-12-24
 
 A complete table designer and user rights, forms for views and routines, and a way to stop a running query. It also fixes table changes that silently lost column attributes.
@@ -180,6 +203,7 @@ Initial core release: a working multi‑engine database client.
 
 ---
 
+[1.4.0]: #140--2026-12-24
 [1.3.0]: #130--2026-12-24
 [1.2.0]: #120--2026-12-24
 [1.1.0]: #110--2026-08-30

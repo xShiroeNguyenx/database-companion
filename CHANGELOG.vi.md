@@ -6,6 +6,29 @@ Mọi thay đổi đáng chú ý của Database Companion được ghi lại ở
 
 ---
 
+## [1.4.0] — 2026-12-24
+
+Sửa dữ liệu ngay trong kết quả truy vấn, xoá object từ cây, dán từ bảng tính và dùng tham số trong truy vấn. Connection MySQL và MariaDB giờ dùng múi giờ của server.
+
+### Thêm mới
+- **Sửa kết quả truy vấn** — kết quả của câu `SELECT` đơn giản từ một bảng sửa được như chính bảng đó, có cùng bước xem trước SQL, khi kết quả có đủ khoá chính. Kết quả khác vẫn chỉ đọc và có nêu lý do.
+- **Xoá object từ cây** — view, procedure, function, trigger, event, database và schema, cùng nhiều bảng một lúc (xoá hoặc làm rỗng). SQL luôn hiện trước; xoá database hoặc schema còn phải gõ lại tên.
+- **Dán một vùng ô** từ Excel hoặc bảng tính khác vào lưới. Phần vượt quá dòng cuối thành dòng mới, và chưa lưu gì cho tới khi bạn áp dụng thay đổi.
+- **Tham số truy vấn** — viết `:name` trong truy vấn rồi điền giá trị lúc chạy, có xem trước phần sẽ đưa vào SQL.
+- **Nhớ cách xem từng bảng** — bộ lọc, thứ tự sắp xếp và cột ẩn được giữ khi mở lại bảng, có thông báo khi đang áp dụng bộ lọc đã lưu.
+- **Chạy tiếp khi gặp lỗi** — tuỳ chọn trong tab truy vấn: chạy nốt các câu còn lại của script và liệt kê câu lỗi trong *Messages*.
+
+### Thay đổi
+- **Dump, data transfer, so sánh dữ liệu và structure sync chạy ở UTC**, nên `TIMESTAMP` vẫn là cùng một thời điểm khi đi giữa các server khác múi giờ. File dump tự đặt múi giờ, giống mysqldump. File dump tạo bởi bản cũ được nhận ra và restore theo UTC.
+- File export từ lưới hoặc từ truy vấn (CSV, Excel, SQL…) chứa giá trị `TIMESTAMP` theo múi giờ của server, đúng như đang hiển thị. Muốn chuyển dữ liệu sang server khác múi giờ, hãy dùng dump hoặc data transfer.
+
+### Sửa lỗi
+- **`NOW()` và cột `TIMESTAMP` theo múi giờ của server** trên MySQL/MariaDB. Trước đây app đặt mọi connection về UTC, nên `NOW()` ghi vào cột `DATETIME` bị lệch đúng bằng độ lệch múi giờ của server. `SET time_zone` trong startup script vẫn được ưu tiên, nhưng không còn cần chỉ để né lỗi này.
+- **Giá trị `TIMESTAMP` được ghi không kèm offset.** MariaDB ở strict mode từ chối dạng cũ (`2026-01-01T00:00:00+00:00`), nên sửa ô, restore hoặc transfer cột này có thể báo lỗi.
+- File dump của database MySQL/MariaDB có event chứa SQL mode thay vì câu lệnh tạo event, và không mở được định nghĩa của event. Event giờ cũng giữ đúng múi giờ của nó.
+
+---
+
 ## [1.3.0] — 2026-12-24
 
 Trình thiết kế bảng và quản lý quyền user đầy đủ, form sửa view và routine, và nút dừng truy vấn đang chạy. Bản này cũng sửa lỗi đổi bảng làm mất thuộc tính cột mà không báo.
@@ -180,6 +203,7 @@ Bản lõi ban đầu: một client database đa engine hoạt động được.
 
 ---
 
+[1.4.0]: #140--2026-12-24
 [1.3.0]: #130--2026-12-24
 [1.2.0]: #120--2026-12-24
 [1.1.0]: #110--2026-08-30

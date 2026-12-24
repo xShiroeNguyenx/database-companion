@@ -10,7 +10,7 @@ use futures::StreamExt;
 use sqlx::{Column, Database, Either, Executor, IntoArguments, Pool, Row, TypeInfo};
 use tokio::sync::oneshot;
 
-use crate::core::query::{ColumnMeta, ExecOpts, QueryResult, StaticResult};
+use crate::core::query::{ColumnMeta, ExecOpts, QueryResult, StatementError, StaticResult};
 use crate::core::session::{row_channel, CancelTarget, QueryToken, SessionRegistry};
 use crate::core::value::DbValue;
 use crate::error::AppError;
@@ -77,6 +77,35 @@ impl Drop for Disarm {
         if let Some(t) = &self.0 {
             t.set_target(None);
         }
+    }
+}
+
+/// Failures of a script that goes on after them.
+struct Failures {
+    keep_going: bool,
+    list: Vec<StatementError>,
+}
+
+impl Failures {
+    /// Note the failure of statement `index` (from 1), or hand it back when
+    /// the script has to end: a lost connection fails everything after it too.
+    fn note(
+        &mut self,
+        index: usize,
+        stmt: &str,
+        e: AppError,
+        messages: &mut Vec<String>,
+    ) -> Result<(), AppError> {
+        if !self.keep_going || matches!(e, AppError::Driver(_)) {
+            return Err(e);
+        }
+        messages.push(format!("statement {index}: failed: {e}"));
+        self.list.push(StatementError {
+            index,
+            statement: stmt.trim().chars().take(200).collect(),
+            message: e.to_string(),
+        });
+        Ok(())
     }
 }
 
@@ -156,47 +185,76 @@ where
     let mut total_affected = 0u64;
     let mut prior_results: Vec<StaticResult> = Vec::new();
     let batch = opts.batch_size.max(1);
+    let mut failures = Failures { keep_going: !opts.stop_on_error && stmts.len() > 1, list: Vec::new() };
     let (head, last) = stmts.split_at(stmts.len() - 1);
     for (i, stmt) in head.iter().enumerate() {
-        if returns_rows(stmt) {
+        let failed = if returns_rows(stmt) {
             // Row-returning intermediate statement: materialize eagerly (capped
             // at `batch`). The full stream is drained so the connection stays
             // usable for the next statement.
-            let sr = collect_static(&mut conn, stmt, batch, decode, affected_of).await?;
-            total_affected += sr.affected;
-            messages.push(format!(
-                "statement {}: {} row(s){}",
-                i + 1,
-                sr.rows.len(),
-                if sr.truncated { " (truncated)" } else { "" }
-            ));
-            prior_results.push(sr);
+            match collect_static(&mut conn, stmt, batch, decode, affected_of).await {
+                Ok(sr) => {
+                    total_affected += sr.affected;
+                    messages.push(format!(
+                        "statement {}: {} row(s){}",
+                        i + 1,
+                        sr.rows.len(),
+                        if sr.truncated { " (truncated)" } else { "" }
+                    ));
+                    prior_results.push(sr);
+                    None
+                }
+                Err(e) => Some(e),
+            }
         } else {
-            let res = (&mut *conn).execute(stmt.as_str()).await?;
-            let n = affected_of(&res);
-            total_affected += n;
-            messages.push(format!("statement {}: {} row(s) affected", i + 1, n));
-        }
-        // MySQL ends an interrupted SLEEP() without an error; stop anyway.
+            match (&mut *conn).execute(stmt.as_str()).await {
+                Ok(res) => {
+                    let n = affected_of(&res);
+                    total_affected += n;
+                    messages.push(format!("statement {}: {} row(s) affected", i + 1, n));
+                    None
+                }
+                Err(e) => Some(AppError::from(e)),
+            }
+        };
+        // A stopped statement ends the script even when errors do not, and
+        // MySQL ends an interrupted SLEEP() without any error.
         if let Some(t) = &opts.token {
             t.check()?;
+        }
+        if let Some(e) = failed {
+            failures.note(i + 1, stmt, e, &mut messages)?;
         }
     }
 
     let last_sql = last[0].clone();
-    if !returns_rows(&last_sql) {
-        let res = (&mut *conn).execute(last_sql.as_str()).await?;
-        let n = affected_of(&res);
-        total_affected += n;
-        if stmts.len() > 1 {
-            messages.push(format!("statement {}: {} row(s) affected", stmts.len(), n));
-        } else {
-            messages.push(format!("{n} row(s) affected"));
-        }
+    // What the script gives when its last statement has no rows to show.
+    let without_rows = |messages, total_affected, prior_results, failures: Failures| {
         let mut r = empty_result(started, messages);
         r.affected_rows = total_affected;
         r.prior_results = prior_results;
-        return Ok(r);
+        r.errors = failures.list;
+        r
+    };
+    if !returns_rows(&last_sql) {
+        match (&mut *conn).execute(last_sql.as_str()).await {
+            Ok(res) => {
+                let n = affected_of(&res);
+                total_affected += n;
+                if stmts.len() > 1 {
+                    messages.push(format!("statement {}: {} row(s) affected", stmts.len(), n));
+                } else {
+                    messages.push(format!("{n} row(s) affected"));
+                }
+            }
+            Err(e) => {
+                if let Some(t) = &opts.token {
+                    t.check()?;
+                }
+                failures.note(stmts.len(), &last_sql, e.into(), &mut messages)?;
+            }
+        }
+        return Ok(without_rows(messages, total_affected, prior_results, failures));
     }
 
     // Stream the final statement. The pooled connection moves into the task;
@@ -208,9 +266,10 @@ where
     // Row decoding runs in this spawned task, which does not inherit the
     // caller's task-local; carry the full-fidelity flag across explicitly.
     let full_values = crate::core::value::full_values_enabled();
+    let stream_sql = last_sql.clone();
     let producer = tokio::spawn(crate::core::value::full_values_scope(full_values, async move {
         let mut conn = conn;
-        let mut stream = sqlx::query(&last_sql).fetch_many(&mut *conn);
+        let mut stream = sqlx::query(&stream_sql).fetch_many(&mut *conn);
         let mut meta_tx = Some(meta_tx);
         let mut affected = 0u64;
         while let Some(item) = stream.next().await {
@@ -260,15 +319,25 @@ where
         }
     }));
 
-    let (columns, last_affected) = match meta_rx.await {
-        Ok(Ok(v)) => v,
-        Ok(Err(e)) => return Err(e),
+    let first = match meta_rx.await {
+        Ok(Ok((columns, last_affected))) => {
+            total_affected += last_affected;
+            let sid = sessions.register(rx, producer);
+            sessions.fetch(&sid, batch).await.map(|page| (columns, sid, page))
+        }
+        Ok(Err(e)) => Err(e),
         Err(_) => return Err(AppError::Internal("query task terminated unexpectedly".into())),
     };
-    total_affected += last_affected;
-
-    let sid = sessions.register(rx, producer);
-    let page = sessions.fetch(&sid, batch).await?;
+    let (columns, sid, page) = match first {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some(t) = &opts.token {
+                t.check()?;
+            }
+            failures.note(stmts.len(), &last_sql, e, &mut messages)?;
+            return Ok(without_rows(messages, total_affected, prior_results, failures));
+        }
+    };
     let session_id = if page.has_more { Some(sid) } else { None };
 
     Ok(QueryResult {
@@ -280,6 +349,7 @@ where
         elapsed_ms: started.elapsed().as_millis() as u64,
         messages,
         prior_results,
+        errors: failures.list,
     })
 }
 
@@ -359,6 +429,7 @@ where
         elapsed_ms: started.elapsed().as_millis() as u64,
         messages: Vec::new(),
         prior_results: Vec::new(),
+        errors: Vec::new(),
     })
 }
 
@@ -485,5 +556,6 @@ fn empty_result(started: Instant, messages: Vec<String>) -> QueryResult {
         elapsed_ms: started.elapsed().as_millis() as u64,
         messages,
         prior_results: Vec::new(),
+        errors: Vec::new(),
     }
 }

@@ -60,7 +60,7 @@ Closing the gaps with HeidiSQL in the features used every day.
 - **Connections & admin** — connection folders, startup scripts, query timeouts, keep‑alive, hidden databases, SSL client certificates, editing server variables, FLUSH, user passwords, SQLite ATTACH.
 - **In‑app updates** — switched on, with signed releases published on GitHub.
 
-### ✅ v1.3.0 — Complete designer, user rights & object forms *(current)*
+### ✅ v1.3.0 — Complete designer, user rights & object forms
 The second round of HeidiSQL catch‑up.
 
 - **Table designer** — every column, index, foreign‑key, CHECK and table attribute, none lost when a table changes.
@@ -69,6 +69,15 @@ The second round of HeidiSQL catch‑up.
 - **Database objects** — forms for views, routines, triggers and events; copy a table with a choice of parts and rows; maintain many tables at once.
 - **Data** — CSV import that skips or overwrites existing rows, one row per file into a BLOB column, generated SQL statements and cell values.
 - **Workspace** — tab renaming and bulk closing, code folding, custom shortcuts, the SQL log on disk.
+
+### ✅ v1.4.0 — Editable results, parameters & safer time zones *(current)*
+The third round of HeidiSQL catch‑up.
+
+- **Query results** can be edited when they come from one table with its primary key.
+- **Query tabs** — `:name` parameters, and an option to go on after an error.
+- **Grid** — paste from a spreadsheet; each table remembers its filter, sort order and hidden columns.
+- **Schema tree** — drop views, routines, triggers, events, databases, schemas and several tables at once.
+- **MySQL time zones** — connections follow the server; dumps and transfers keep the same moment between servers.
 
 ---
 

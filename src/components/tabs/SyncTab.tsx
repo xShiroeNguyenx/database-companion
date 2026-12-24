@@ -3,7 +3,7 @@ import { ipc } from "../../lib/ipc";
 import { useConnections } from "../../stores/connections";
 import { confirmAction } from "../../stores/settings";
 import { useSettings } from "../../stores/settings";
-import { adaptForTarget, creationOrder, sameStructure, scriptStatements } from "../../lib/tableDef";
+import { adaptForTarget, creationOrder, sameStructure, scriptStatements, syncSession } from "../../lib/tableDef";
 import type { DdlPlan, Namespace, NamespacePath } from "../../types/db";
 import { errorMessage } from "../../types/db";
 import { btn, btnPrimary, ErrorBanner } from "../ui";
@@ -138,6 +138,8 @@ export function SyncTab() {
       const chosen = rows.filter((r) => r.plan && selected.has(r.name));
       const out: string[] = [];
       const failed: string[] = [];
+      const session = dstProfile && syncSession(dstProfile.engine, chosen.map((r) => r.plan!));
+      if (session) out.push(session, "");
       for (const r of chosen) {
         out.push(`-- ${r.status.toUpperCase()}: ${r.name}`);
         if (r.note) out.push(`-- ${r.note.replace(/\s+/g, " ")}`);

@@ -203,6 +203,22 @@ pub fn drop_statement(dialect: Dialect, kind: &str, qualified: &str) -> Option<S
     Some(format!("DROP {what} IF EXISTS {qualified};\n"))
 }
 
+/// First words of every dump file.
+pub const DUMP_MARK: &str = "-- Database Companion dump of ";
+
+/// Dumps made before 1.4.0 hold UTC values without saying so: they must be
+/// restored on a UTC connection. (Newer ones set the zone themselves.)
+pub fn is_own_dump(script: &str) -> bool {
+    script.trim_start_matches('\u{feff}').starts_with(DUMP_MARK)
+}
+
+/// MySQL keeps the session's time zone in an event and reads its schedule in
+/// it, so the event is created under the zone it had.
+pub fn event_in_zone(zone: &str, script: &str) -> String {
+    let zone = Dialect::Mysql.string_literal(zone);
+    format!("SET TIME_ZONE = {zone};\n{script}SET TIME_ZONE = '+00:00';\n\n")
+}
+
 /// Session setup at the top of a dump file, and its undo at the bottom.
 pub fn preamble(dialect: Dialect, disable_fk: bool, transaction: bool) -> (String, String) {
     let mut head = String::new();
@@ -210,6 +226,8 @@ pub fn preamble(dialect: Dialect, disable_fk: bool, transaction: bool) -> (Strin
     match dialect {
         Dialect::Mysql => {
             head.push_str("SET NAMES utf8mb4;\n");
+            // TIMESTAMP values are dumped as UTC (see `Connection::open_utc`).
+            head.push_str("SET @OLD_TIME_ZONE = @@TIME_ZONE;\nSET TIME_ZONE = '+00:00';\n");
             if disable_fk {
                 head.push_str("SET FOREIGN_KEY_CHECKS = 0;\n");
             }
@@ -220,6 +238,7 @@ pub fn preamble(dialect: Dialect, disable_fk: bool, transaction: bool) -> (Strin
             if disable_fk {
                 tail.push_str("SET FOREIGN_KEY_CHECKS = 1;\n");
             }
+            tail.push_str("SET TIME_ZONE = @OLD_TIME_ZONE;\n");
         }
         Dialect::Sqlite => {
             // The pragma is a no-op inside a transaction: set it first.
@@ -379,8 +398,19 @@ mod tests {
         assert!(t.find("COMMIT").unwrap() < t.find("PRAGMA").unwrap());
         let (h, t) = preamble(Dialect::Mysql, true, false);
         assert!(h.contains("FOREIGN_KEY_CHECKS = 0") && t.contains("FOREIGN_KEY_CHECKS = 1"));
+        // The rows are UTC; the session gets its own zone back at the end.
+        assert!(h.contains("SET TIME_ZONE = '+00:00';") && t.ends_with("SET TIME_ZONE = @OLD_TIME_ZONE;\n"));
         let (h, _) = preamble(Dialect::Postgres, true, false);
         assert!(h.is_empty());
+    }
+
+    #[test]
+    fn recognises_own_dumps_and_wraps_events() {
+        assert!(is_own_dump("-- Database Companion dump of shop (mysql)\n-- 2026-01-01\n"));
+        assert!(!is_own_dump("-- MySQL dump 10.13\nSELECT 1;"));
+        let s = event_in_zone("SYSTEM", &script_statement(Dialect::Mysql, "event", "CREATE EVENT e DO BEGIN SELECT 1; END"));
+        let stmts: Vec<String> = split_statements(&s, Dialect::Mysql).iter().map(|s| s.trim().to_string()).collect();
+        assert_eq!(stmts, ["SET TIME_ZONE = 'SYSTEM'", "CREATE EVENT e DO BEGIN SELECT 1; END", "SET TIME_ZONE = '+00:00'"]);
     }
 
     #[test]

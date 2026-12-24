@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlRow};
 use sqlx::{Column, MySql, MySqlPool, Row, TypeInfo, ValueRef};
 
+use crate::core::admin::SessionSetup;
 use crate::core::driver::{Capabilities, Connection, ScriptOutcome};
 use crate::core::query::{
     OnDuplicate,
@@ -25,8 +26,9 @@ use super::sql_exec::{apply_session_setup, preflight_session_setup, fetch_all_st
 
 pub struct MysqlDriver {
     pool: MySqlPool,
-    /// For the extra connection that stops a query (see `cancel_backend`).
+    /// For the extra connections (see `cancel_backend` and `open_utc`).
     opts: MySqlConnectOptions,
+    setup: SessionSetup,
 }
 
 pub struct MysqlConfig {
@@ -42,7 +44,7 @@ pub struct MysqlConfig {
     pub ssl_cert_path: String,
     pub ssl_key_path: String,
     /// Run on every new pooled connection.
-    pub setup: crate::core::admin::SessionSetup,
+    pub setup: SessionSetup,
 }
 
 impl MysqlDriver {
@@ -53,6 +55,9 @@ impl MysqlDriver {
             // mean OR, and routines created here would keep that for good.
             .pipes_as_concat(false)
             .no_engine_substitution(false)
+            // Nor its time zone: sqlx would set UTC, and NOW() would write
+            // other values than the server's own clients do.
+            .timezone(None)
             .host(&cfg.host)
             .port(cfg.port)
             .username(&cfg.user)
@@ -82,20 +87,32 @@ impl MysqlDriver {
             }
         }
         preflight_session_setup::<sqlx::MySql>(&opts, &cfg.setup).await?;
+        Self::with_pool(opts, cfg.setup, false).await
+    }
+
+    async fn with_pool(opts: MySqlConnectOptions, setup: SessionSetup, utc: bool) -> Result<Self, AppError> {
         let pool = MySqlPoolOptions::new()
             .max_connections(4)
             .acquire_timeout(std::time::Duration::from_secs(10))
             .after_connect({
-                let setup = std::sync::Arc::new(cfg.setup.clone());
+                let setup = std::sync::Arc::new(setup.clone());
                 move |conn, _meta| {
                     let setup = setup.clone();
-                    Box::pin(async move { apply_session_setup::<sqlx::MySql>(conn, &setup).await })
+                    Box::pin(async move {
+                        apply_session_setup::<sqlx::MySql>(conn, &setup).await?;
+                        if utc {
+                            // Last: the startup script may set a zone too.
+                            use sqlx::Executor;
+                            conn.execute("SET time_zone = '+00:00'").await?;
+                        }
+                        Ok(())
+                    })
                 }
             })
             .connect_with(opts.clone())
             .await
             .map_err(|e| AppError::Driver(e.to_string()))?;
-        Ok(Self { pool, opts })
+        Ok(Self { pool, opts, setup })
     }
 
     fn q(ident: &str) -> String {
@@ -151,13 +168,12 @@ fn decode_row(row: &MySqlRow) -> Result<Vec<DbValue>, AppError> {
                 .try_get::<rust_decimal::Decimal, _>(i)
                 .map(|d| DbValue::Decimal(d.to_string()))
                 .ok(),
-            "DATETIME" => row
-                .try_get::<chrono::NaiveDateTime, _>(i)
+            // The server sends a TIMESTAMP in the session's time zone and does
+            // not say which. No offset here: MariaDB refuses one on the way back.
+            // Unchecked: same wire format, but sqlx ties this type to DATETIME.
+            "DATETIME" | "TIMESTAMP" => row
+                .try_get_unchecked::<chrono::NaiveDateTime, _>(i)
                 .map(|d| DbValue::DateTime(d.to_string()))
-                .ok(),
-            "TIMESTAMP" => row
-                .try_get::<chrono::DateTime<chrono::Utc>, _>(i)
-                .map(|d| DbValue::DateTime(d.to_rfc3339()))
                 .ok(),
             "DATE" => row
                 .try_get::<chrono::NaiveDate, _>(i)
@@ -578,8 +594,15 @@ impl Connection for MysqlDriver {
             .fetch_one(&self.pool)
             .await?;
         // NULL: the account may know that the object exists, but not its text.
-        row.try_get::<Option<String>, _>(col)
-            .or_else(|_| row.try_get::<Option<String>, _>(1))
+        // By position: MariaDB names the columns of SHOW CREATE EVENT only in
+        // the result, and sqlx looks names up in the prepared statement.
+        let at = match row.columns().iter().position(|c| c.name() == col) {
+            Some(i) => i,
+            // SHOW CREATE TABLE on a view.
+            None if keyword == "TABLE" => 1,
+            None => return Err(AppError::Query(format!("the server did not return '{col}'"))),
+        };
+        row.try_get::<Option<String>, _>(at)
             .map_err(|e| AppError::Query(e.to_string()))?
             .ok_or_else(|| AppError::Query(format!("this account may not see the definition of '{}'", entity.name)))
     }
@@ -604,8 +627,8 @@ impl Connection for MysqlDriver {
             "collation": row.try_get::<Option<String>, _>(4).ok().flatten(),
             "auto_increment": row.try_get::<Option<i64>, _>(5).ok().flatten(),
             "row_format": row.try_get::<Option<String>, _>(6).ok().flatten(),
-            "create_time": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(7).ok().flatten().map(|d| d.to_rfc3339()),
-            "update_time": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(8).ok().flatten().map(|d| d.to_rfc3339()),
+            "create_time": row.try_get_unchecked::<Option<chrono::NaiveDateTime>, _>(7).ok().flatten().map(|d| d.to_string()),
+            "update_time": row.try_get_unchecked::<Option<chrono::NaiveDateTime>, _>(8).ok().flatten().map(|d| d.to_string()),
         }))
     }
 
@@ -691,7 +714,16 @@ impl Connection for MysqlDriver {
         // Text protocol (&str query): RENAME TABLE & friends are rejected by
         // the prepared statement protocol (MySQL error 1295).
         use sqlx::Executor;
-        let mut conn = self.pool.acquire().await?;
+        let mut pooled = self.pool.acquire().await?;
+        let mut own;
+        // A script that changes session settings (a sync script sets the time
+        // zone) gets a connection that ends with it, even when it fails.
+        let conn: &mut sqlx::MySqlConnection = if statements.iter().any(|s| sets_session(s)) {
+            own = pooled.detach();
+            &mut own
+        } else {
+            &mut pooled
+        };
         for (i, stmt) in statements.iter().enumerate() {
             if let Err(e) = (&mut *conn).execute(stmt.as_str()).await {
                 // MySQL has no transactional DDL: say what is already done.
@@ -743,9 +775,18 @@ impl Connection for MysqlDriver {
         Ok(if *on_dup == OnDuplicate::Fail { total } else { rows.len() as u64 })
     }
 
+    async fn open_utc(&self) -> Result<Option<std::sync::Arc<dyn Connection>>, AppError> {
+        let d = Self::with_pool(self.opts.clone(), self.setup.clone(), true).await?;
+        Ok(Some(std::sync::Arc::new(d)))
+    }
+
     async fn close(&self) {
         self.pool.close().await;
     }
+}
+
+fn sets_session(stmt: &str) -> bool {
+    stmt.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("set"))
 }
 
 #[cfg(test)]

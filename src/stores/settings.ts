@@ -30,6 +30,12 @@ export interface Settings {
   logToFile: boolean;
   /** Days the log files are kept. */
   logKeepDays: number;
+  /** Query tab: end a script at the first statement that fails. */
+  stopOnError: boolean;
+  /** Query tab: ask for the values of `:name` parameters. */
+  askParams: boolean;
+  /** Reopen tables with their last filter, order and hidden columns. */
+  rememberViews: boolean;
   /** Keyboard shortcuts that differ from the defaults. */
   shortcuts: ShortcutMap;
 }
@@ -47,6 +53,9 @@ const DEFAULTS: Settings = {
   wordWrap: false,
   logToFile: false,
   logKeepDays: 30,
+  stopOnError: true,
+  askParams: true,
+  rememberViews: true,
   shortcuts: {},
 };
 
@@ -79,6 +88,9 @@ function persist(s: Settings) {
         wordWrap: s.wordWrap,
         logToFile: s.logToFile,
         logKeepDays: s.logKeepDays,
+        stopOnError: s.stopOnError,
+        askParams: s.askParams,
+        rememberViews: s.rememberViews,
         shortcuts: s.shortcuts,
       }),
     );

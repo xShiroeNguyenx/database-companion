@@ -1,7 +1,7 @@
 // Editing and comparing table definitions (designer, structure sync). The
 // backend turns a pair of definitions into DDL; nothing here writes SQL.
 
-import type { CheckDef, ColumnDef, Engine, FkDef, IndexDef, TableDef } from "../types/db";
+import type { CheckDef, ColumnDef, DdlPlan, Engine, FkDef, IndexDef, TableDef } from "../types/db";
 import { segments } from "./sqlStatements";
 
 const isMysql = (e: Engine) => e === "mysql" || e === "mariadb";
@@ -236,6 +236,20 @@ export function creationOrder(defs: TableDef[]): TableDef[] {
   };
   defs.forEach(visit);
   return out;
+}
+
+/**
+ * The `SET` a MySQL sync script must start with, or null. Definitions to
+ * compare are read in UTC, and a literal TIMESTAMP default means the time zone
+ * of the session that runs it.
+ */
+export function syncSession(engine: Engine, plans: DdlPlan[]): string | null {
+  if (engine !== "mysql" && engine !== "mariadb") return null;
+  const literal = plans.some((p) => {
+    const table = p.kind === "Create" ? p.table : p.kind === "Alter" ? p.to : null;
+    return table?.columns.some((c) => /^timestamp\b/i.test(c.data_type) && /^'/.test(c.default?.trim() ?? ""));
+  });
+  return literal ? "SET time_zone = '+00:00';" : null;
 }
 
 /** The statements of an edited script, without comment-only parts. */

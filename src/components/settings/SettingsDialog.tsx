@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Field, Modal, btn, btnPrimary, inputCls } from "../ui";
 import { useSettings } from "../../stores/settings";
+import { forgetAllViews } from "../../stores/tableViews";
 import { LogFileSettings, ShortcutsSection } from "./ShortcutsSection";
 import { PluginsSection } from "./PluginsSection";
 import { SharingSection } from "./SharingSection";
@@ -110,6 +111,24 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 />
                 Wrap long lines in the SQL editor
               </label>
+              <div className="mt-2 flex items-center gap-3 text-xs text-zinc-300">
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={s.rememberViews}
+                    onChange={(e) => {
+                      s.update({ rememberViews: e.target.checked });
+                      if (!e.target.checked) forgetAllViews();
+                    }}
+                  />
+                  Reopen tables with their last filter, order and hidden columns
+                </label>
+                {s.rememberViews && (
+                  <button className="text-[11px] text-zinc-500 hover:text-zinc-300" onClick={forgetAllViews}>
+                    forget all now
+                  </button>
+                )}
+              </div>
               <LogFileSettings />
             </>
           )}

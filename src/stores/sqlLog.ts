@@ -64,23 +64,26 @@ if (typeof window !== "undefined") window.addEventListener("beforeunload", () =>
 /**
  * Run `call`, recording `sql` with its duration and outcome. `rowsOf` reads
  * the row count from the result; `sqlOf` may replace the text with what the
- * backend reports it actually ran (row edits return their statements).
+ * backend reports it actually ran (row edits return their statements), and
+ * `errorOf` finds failures in a call that itself succeeded.
  */
 export async function logged<T>(
   profileId: string | null,
   sql: string,
   call: () => Promise<T>,
-  opts: { rowsOf?: (r: T) => number | undefined; sqlOf?: (r: T) => string } = {},
+  opts: { rowsOf?: (r: T) => number | undefined; sqlOf?: (r: T) => string; errorOf?: (r: T) => string | undefined } = {},
 ): Promise<T> {
   const at = Date.now();
   try {
     const r = await call();
+    const error = opts.errorOf?.(r) || undefined;
     useSqlLog.getState().add({
       at,
       profileId,
       sql: opts.sqlOf ? opts.sqlOf(r) : sql,
       durationMs: Date.now() - at,
-      ok: true,
+      ok: !error,
+      error,
       rows: opts.rowsOf?.(r),
     });
     return r;

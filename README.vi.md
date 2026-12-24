@@ -6,7 +6,7 @@
 
 ![Nền tảng](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![Engine](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![Phiên bản](https://img.shields.io/badge/version-1.3.0-success)
+![Phiên bản](https://img.shields.io/badge/version-1.4.0-success)
 ![Stack](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -37,6 +37,7 @@
 ### Duyệt schema
 - **Cây đối tượng** — database/schema → bảng, view, procedure, function, trigger, event (gom vào từng folder), tải lười và có ô tìm kiếm.
 - **Introspection theo engine** — `information_schema`/`pg_catalog`, SQLite `pragma`, MongoDB `listCollections` (suy field từ mẫu), và Redis `SCAN` (không bao giờ `KEYS *`), với key Redis được nhóm theo dấu `:`.
+- **Xoá từ cây** — view, routine, trigger, event, database, schema, hoặc nhiều bảng cùng lúc, luôn hiện SQL trước.
 - **Thông tin bảng** — số dòng, kích thước, engine, collation và các metadata khác trong nháy mắt.
 
 ### Trình soạn SQL
@@ -47,12 +48,15 @@
 - **Stop** — dừng truy vấn đang chạy ngay trên server.
 - **EXPLAIN** — một cú nhấp bọc câu lệnh hiện tại trong lệnh xem plan phù hợp với engine.
 - **Query profiling** — nút **Profile** mở cây plan trực quan: mỗi bước có thanh nhiệt thể hiện phần chi phí của riêng nó, thời gian đo thật qua `ANALYZE` trên PostgreSQL và MySQL/MariaDB, và cảnh báo khi ước lượng số dòng lệch hơn 10×.
+- **Tham số truy vấn** — viết `:name` rồi điền giá trị lúc chạy.
+- **Chạy tiếp khi gặp lỗi** — tuỳ chọn chạy nốt phần còn lại của script và liệt kê câu lỗi.
 - **Tăng năng suất** — find & replace, **Format SQL** (`sql-formatter`), lưu ra `.sql` (`Ctrl+S`), và snippet dùng lại được.
 
 ### Lưới kết quả
 - **Lưới vẽ bằng canvas** (`glide-data-grid`) mượt mà với hàng trăm nghìn dòng.
 - **Phân trang bằng cursor phía backend** — trang đầu trả về ngay; cuộn gần cuối sẽ stream batch tiếp theo. Cursor nằm trong lõi Rust nên tập kết quả lớn không bao giờ làm quá tải giao diện.
 - **Sắp xếp & lọc** — nhấp header để sắp xếp, **Shift+click** để thêm khoá sắp xếp; lọc theo từng cột, `COUNT(*)` tổng số dòng, và **lọc nhanh** từ bất kỳ ô nào (`=`, `≠`, `>`, `<`, chứa, bắt đầu/kết thúc bằng, `IS [NOT] NULL`, `IN` từ danh sách dán vào).
+- **Nhớ cách xem** — mỗi bảng giữ bộ lọc, thứ tự sắp xếp và cột ẩn của nó.
 - **Ẩn cột** từ menu header, và **đi theo khoá ngoại** từ một ô tới dòng được tham chiếu.
 - **Sao chép** vùng chọn bất kỳ dưới dạng CSV / TSV / JSON / SQL `INSERT`, với menu ngữ cảnh cho cell/dòng (Set NULL, nhân bản, xóa).
 - **Cell inspector** cho văn bản dài, JSON và giá trị nhị phân — gồm chế độ xem hex, nhận diện ảnh, hành động *"tải toàn bộ giá trị"* cho các cell bị cắt bớt, và **lưu ra file**.
@@ -60,6 +64,8 @@
 - **Dashboard** — sắp nhiều biểu đồ trên cùng một tập kết quả; lưu theo từng tab và khôi phục cùng workspace.
 
 ### Sửa dữ liệu an toàn
+- **Sửa kết quả truy vấn** — kết quả của câu `SELECT` từ một bảng, có đủ khoá chính, cũng sửa được.
+- **Dán từ bảng tính** — một vùng ô được điền vào lưới từ ô đang chọn, tự thêm dòng khi cần.
 - **Sửa inline** các cell, cùng chèn/xóa dòng — mọi thay đổi được đệm lại và hiển thị dưới dạng **preview SQL** trước khi chạy trong một transaction.
 - **Nhận biết khóa chính** — driver sinh câu lệnh `UPDATE … WHERE pk = ?` có tham số; bảng không có khóa sẽ ở chế độ chỉ‑đọc (SQLite dùng `rowid` thay thế).
 - **Editor theo kiểu dữ liệu** — dropdown cho ENUM, checklist cho SET, chọn ngày giờ, và **tra cứu khoá ngoại** có tìm kiếm; **nạp file** vào ô BLOB/text; **nhân bản dòng** có hoặc không kèm khoá.
@@ -203,7 +209,7 @@ Xem [PLAN.md](PLAN.md) để biết thiết kế kỹ thuật đầy đủ và l
 ## Roadmap & changelog
 
 - **[ROADMAP.vi.md](ROADMAP.vi.md)** — các cột mốc đã phát hành và những gì đang cân nhắc tiếp theo.
-- **[CHANGELOG.vi.md](CHANGELOG.vi.md)** — lịch sử phiên bản (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0).
+- **[CHANGELOG.vi.md](CHANGELOG.vi.md)** — lịch sử phiên bản (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0).
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — cách viết một manifest plugin.
 - **[docs/UPDATES.md](docs/UPDATES.md)** — bật cập nhật trong ứng dụng cho bản build của bạn.
 

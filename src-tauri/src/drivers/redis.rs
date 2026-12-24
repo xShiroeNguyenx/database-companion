@@ -237,6 +237,7 @@ impl Connection for RedisDriver {
                     elapsed_ms: started.elapsed().as_millis() as u64,
                     messages: vec![],
                     prior_results: vec![],
+                    errors: vec![],
                 })
             }
             _ => Err(AppError::Unsupported("use Redis commands on Redis".into())),

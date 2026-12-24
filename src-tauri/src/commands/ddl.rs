@@ -1,6 +1,7 @@
 use serde::Serialize;
 use tauri::State;
 
+use crate::commands::transfer::{Conn, JobConn};
 use crate::core::query::{
     ColumnInfo, DdlPlan, EntityPath, FkInfo, NamespacePath, ProgramSession, TableDef,
 };
@@ -61,10 +62,17 @@ pub async fn snapshot_table_defs(
     profile_id: String,
     namespace: NamespacePath,
 ) -> Result<Vec<TableDef>, AppError> {
-    let conn = state.connection(&profile_id)?;
-    let entities = conn.entities(&namespace).await?;
+    // A literal TIMESTAMP default reads in the session's time zone; the two
+    // servers being compared may not share one.
+    let job = JobConn::open(&state.connection(&profile_id)?).await?;
+    let res = table_defs(&job.conn, &namespace).await;
+    job.finish().await;
+    res
+}
+
+async fn table_defs(conn: &Conn, namespace: &NamespacePath) -> Result<Vec<TableDef>, AppError> {
     let mut defs = Vec::new();
-    for e in entities.into_iter().filter(|e| e.kind == "table") {
+    for e in conn.entities(namespace).await?.into_iter().filter(|e| e.kind == "table") {
         defs.push(conn.table_def(&EntityPath { namespace: namespace.clone(), name: e.name }).await?);
     }
     Ok(defs)
