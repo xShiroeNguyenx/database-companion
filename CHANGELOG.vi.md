@@ -6,6 +6,17 @@ Mọi thay đổi đáng chú ý của Database Companion được ghi lại ở
 
 ---
 
+## [1.5.1] — 2026-12-24
+
+Truy vấn chạy lại được trên các server tương thích MySQL mà bản v1.3.0 đến v1.5.0 không đọc được.
+
+### Sửa lỗi
+- **Mọi truy vấn và bảng đều báo lỗi trên một số server tương thích MySQL**: *mismatched types; Rust type `u64` … is not compatible with SQL type `BIGINT`*. Các server này gửi connection id (nút *Stop* cần tới) dạng số có dấu, trong khi app chỉ nhận số không dấu.
+- **MySQL 8: không tải được cây schema và cấu trúc bảng** khi server gửi tên object và kiểu cột dạng nhị phân.
+- Số dòng ước lượng, kích thước và giá trị AUTO_INCREMENT kế tiếp trong thông tin bảng bị bỏ trống khi server gửi dạng số không dấu.
+
+---
+
 ## [1.5.0] — 2026-12-24
 
 App giờ tự báo khi có phiên bản mới.
@@ -212,6 +223,7 @@ Bản lõi ban đầu: một client database đa engine hoạt động được.
 
 ---
 
+[1.5.1]: #151--2026-12-24
 [1.5.0]: #150--2026-12-24
 [1.4.0]: #140--2026-12-24
 [1.3.0]: #130--2026-12-24

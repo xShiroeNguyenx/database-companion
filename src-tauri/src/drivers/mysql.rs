@@ -208,6 +208,27 @@ fn decode_row(row: &MySqlRow) -> Result<Vec<DbValue>, AppError> {
     Ok(out)
 }
 
+/// An integer column whose signedness depends on the server: CONNECTION_ID()
+/// is signed on some and unsigned on others, and sqlx refuses the wrong one.
+pub(super) fn any_int(row: &MySqlRow, i: usize) -> Result<i64, sqlx::Error> {
+    row.try_get::<i64, _>(i).or_else(|_| row.try_get::<u64, _>(i).map(|n| n as i64))
+}
+
+/// Text the server may label as binary: MySQL 8 sends the names and types in
+/// information_schema as VARBINARY or BLOB. `None` for NULL.
+fn opt_text(row: &MySqlRow, i: usize) -> Result<Option<String>, AppError> {
+    if let Ok(s) = row.try_get::<Option<String>, _>(i) {
+        return Ok(s);
+    }
+    row.try_get_unchecked::<Option<Vec<u8>>, _>(i)
+        .map(|b| b.map(|b| String::from_utf8_lossy(&b).into_owned()))
+        .map_err(|e| AppError::Query(e.to_string()))
+}
+
+fn text(row: &MySqlRow, i: usize) -> Result<String, AppError> {
+    Ok(opt_text(row, i)?.unwrap_or_default())
+}
+
 fn affected(r: &sqlx::mysql::MySqlQueryResult) -> u64 {
     r.rows_affected()
 }
@@ -278,9 +299,9 @@ impl Connection for MysqlDriver {
 
     async fn namespaces(&self) -> Result<Vec<Namespace>, AppError> {
         let rows = sqlx::query("SHOW DATABASES").fetch_all(&self.pool).await?;
-        Ok(rows
-            .iter()
-            .map(|r| r.get::<String, _>(0))
+        let names = rows.iter().map(|r| text(r, 0)).collect::<Result<Vec<_>, _>>()?;
+        Ok(names
+            .into_iter()
             .filter(|n| !SYSTEM_DBS.contains(&n.as_str()))
             .map(|name| Namespace { name, kind: "database".into(), children: None })
             .collect())
@@ -298,9 +319,9 @@ impl Connection for MysqlDriver {
         .fetch_all(&self.pool)
         .await?;
         for r in &rows {
-            let kind: String = r.get(1);
+            let kind = text(r, 1)?;
             out.push(Entity {
-                name: r.get(0),
+                name: text(r, 0)?,
                 kind: if kind.contains("VIEW") { "view".into() } else { "table".into() },
                 info: None,
             });
@@ -315,9 +336,9 @@ impl Connection for MysqlDriver {
         .fetch_all(&self.pool)
         .await?;
         for r in &routines {
-            let rtype: String = r.get(1);
+            let rtype = text(r, 1)?;
             out.push(Entity {
-                name: r.get(0),
+                name: text(r, 0)?,
                 kind: if rtype.eq_ignore_ascii_case("FUNCTION") {
                     "function".into()
                 } else {
@@ -336,7 +357,7 @@ impl Connection for MysqlDriver {
         .fetch_all(&self.pool)
         .await?;
         for r in &triggers {
-            out.push(Entity { name: r.get(0), kind: "trigger".into(), info: None });
+            out.push(Entity { name: text(r, 0)?, kind: "trigger".into(), info: None });
         }
 
         // Scheduled events.
@@ -348,7 +369,7 @@ impl Connection for MysqlDriver {
         .fetch_all(&self.pool)
         .await?;
         for r in &events {
-            out.push(Entity { name: r.get(0), kind: "event".into(), info: None });
+            out.push(Entity { name: text(r, 0)?, kind: "event".into(), info: None });
         }
 
         Ok(out)
@@ -373,21 +394,21 @@ impl Connection for MysqlDriver {
         let columns = cols
             .iter()
             .map(|r| {
-                let data_type: String = r.get(1);
-                ColumnInfo {
-                    name: r.get(0),
+                let data_type = text(r, 1)?;
+                Ok(ColumnInfo {
+                    name: text(r, 0)?,
                     enum_values: parse_enum_values(&data_type),
                     data_type,
-                    nullable: r.get::<String, _>(2) == "YES",
-                    default: r.get(3),
-                    is_pk: r.get::<String, _>(4) == "PRI",
+                    nullable: text(r, 2)? == "YES",
+                    default: opt_text(r, 3)?,
+                    is_pk: text(r, 4)? == "PRI",
                     extra: {
-                        let e: String = r.get(5);
+                        let e = text(r, 5)?;
                         (!e.is_empty()).then_some(e)
                     },
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, AppError>>()?;
 
         let idx = sqlx::query(
             "SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS \
@@ -400,10 +421,10 @@ impl Connection for MysqlDriver {
         .await?;
         let mut indexes: Vec<IndexInfo> = Vec::new();
         for r in &idx {
-            let name: String = r.get(0);
-            let non_unique: i64 = r.get::<i32, _>(1) as i64;
+            let name = text(r, 0)?;
+            let non_unique = any_int(r, 1)?;
             // NULL for an expression key part.
-            let Some(col) = r.try_get::<Option<String>, _>(2).ok().flatten() else { continue };
+            let Some(col) = opt_text(r, 2)? else { continue };
             match indexes.last_mut() {
                 Some(last) if last.name == name => last.columns.push(col),
                 _ => indexes.push(IndexInfo { name, columns: vec![col], unique: non_unique == 0 }),
@@ -423,11 +444,11 @@ impl Connection for MysqlDriver {
         .await?;
         let mut foreign_keys: Vec<FkInfo> = Vec::new();
         for r in &fks {
-            let name: String = r.get(0);
-            let col: String = r.get(1);
-            let ref_table: String = r.get(2);
-            let ref_col: String = r.get(3);
-            let ref_schema: Option<String> = r.try_get(4).ok().flatten();
+            let name = text(r, 0)?;
+            let col = text(r, 1)?;
+            let ref_table = text(r, 2)?;
+            let ref_col = text(r, 3)?;
+            let ref_schema = opt_text(r, 4)?;
             match foreign_keys.last_mut() {
                 Some(last) if last.name == name => {
                     last.columns.push(col);
@@ -567,14 +588,13 @@ impl Connection for MysqlDriver {
     }
 
     async fn user_grants(&self, user: &str) -> Result<Vec<String>, AppError> {
-        use sqlx::Row;
         // `user` is the caller-built identifier, e.g. `'name'@'host'`.
         let rows = sqlx::query(&format!("SHOW GRANTS FOR {user}"))
             .fetch_all(&self.pool)
             .await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in &rows {
-            out.push(r.try_get::<String, _>(0).map_err(|e| AppError::Query(e.to_string()))?);
+            out.push(text(r, 0)?);
         }
         Ok(out)
     }
@@ -602,8 +622,7 @@ impl Connection for MysqlDriver {
             None if keyword == "TABLE" => 1,
             None => return Err(AppError::Query(format!("the server did not return '{col}'"))),
         };
-        row.try_get::<Option<String>, _>(at)
-            .map_err(|e| AppError::Query(e.to_string()))?
+        opt_text(&row, at)?
             .ok_or_else(|| AppError::Query(format!("this account may not see the definition of '{}'", entity.name)))
     }
 
@@ -620,13 +639,13 @@ impl Connection for MysqlDriver {
         .await?
         .ok_or_else(|| AppError::Query(format!("no info for '{}'", entity.name)))?;
         Ok(serde_json::json!({
-            "rows_estimate": row.try_get::<Option<i64>, _>(0).ok().flatten(),
-            "data_length": row.try_get::<Option<i64>, _>(1).ok().flatten(),
-            "index_length": row.try_get::<Option<i64>, _>(2).ok().flatten(),
-            "engine": row.try_get::<Option<String>, _>(3).ok().flatten(),
-            "collation": row.try_get::<Option<String>, _>(4).ok().flatten(),
-            "auto_increment": row.try_get::<Option<i64>, _>(5).ok().flatten(),
-            "row_format": row.try_get::<Option<String>, _>(6).ok().flatten(),
+            "rows_estimate": any_int(&row, 0).ok(),
+            "data_length": any_int(&row, 1).ok(),
+            "index_length": any_int(&row, 2).ok(),
+            "engine": opt_text(&row, 3)?,
+            "collation": opt_text(&row, 4)?,
+            "auto_increment": any_int(&row, 5).ok(),
+            "row_format": opt_text(&row, 6)?,
             "create_time": row.try_get_unchecked::<Option<chrono::NaiveDateTime>, _>(7).ok().flatten().map(|d| d.to_string()),
             "update_time": row.try_get_unchecked::<Option<chrono::NaiveDateTime>, _>(8).ok().flatten().map(|d| d.to_string()),
         }))
@@ -791,7 +810,23 @@ fn sets_session(stmt: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::readable_text;
+    use super::{any_int, readable_text};
+
+    /// v1.3.0 to v1.5.0 insisted on an unsigned CONNECTION_ID(), and no query
+    /// ran on servers that send a signed one.
+    #[tokio::test]
+    #[ignore = "needs a throwaway server: DBC_TEST_MYSQL_PORT"]
+    async fn any_int_reads_signed_and_unsigned() {
+        use sqlx::Connection;
+        let port = std::env::var("DBC_TEST_MYSQL_PORT").expect("set DBC_TEST_MYSQL_PORT");
+        let url = format!("mysql://root@127.0.0.1:{port}?ssl-mode=disabled");
+        let mut c = sqlx::MySqlConnection::connect(&url).await.unwrap();
+        let sql = "SELECT CAST(7 AS SIGNED), CAST(7 AS UNSIGNED), NULL, 'x'";
+        let row = sqlx::query(sql).fetch_one(&mut c).await.unwrap();
+        assert_eq!(any_int(&row, 0).unwrap(), 7);
+        assert_eq!(any_int(&row, 1).unwrap(), 7);
+        assert!(any_int(&row, 2).is_err() && any_int(&row, 3).is_err());
+    }
 
     #[test]
     fn text_in_a_binary_looking_column_is_text() {

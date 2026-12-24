@@ -66,11 +66,26 @@ impl T {
 }
 
 /// Order of keys is the engine's business; the AUTO_INCREMENT counter moves.
+/// MySQL shows `(a * 2)` for an expression written as `a * 2`; MariaDB does not.
+fn bare(expr: &mut String) {
+    if let Some(inner) = expr.strip_prefix('(').and_then(|e| e.strip_suffix(')')) {
+        *expr = inner.to_string();
+    }
+}
+
 fn norm(d: &TableDef) -> TableDef {
     let mut d = d.clone();
     for c in &mut d.columns {
         c.original_name = None;
+        // MySQL 8 no longer keeps the display width: `bigint(20)` reads back as `bigint`.
+        if let (Some(a), Some(b)) = (c.data_type.find("int("), c.data_type.find(')')) {
+            c.data_type.replace_range(a + 3..=b, "");
+        }
+        if let Some(g) = &mut c.generated {
+            bare(g);
+        }
     }
+    d.checks.iter_mut().for_each(|c| bare(&mut c.expr));
     d.pk_columns = d.pk_order();
     d.pk_name = None;
     d.indexes.sort_by(|a, b| a.name.cmp(&b.name));
@@ -271,7 +286,12 @@ async fn mysql_alter_keeps_everything_else() {
 
     let from = t.def("t").await;
     assert_eq!(from.columns.len(), 9);
-    t.copy("t", "t2", |d| d.foreign_keys[0].name = "own_fk2".into()).await;
+    t.copy("t", "t2", |d| {
+        d.foreign_keys[0].name = "own_fk2".into();
+        // MySQL 8: one name per database.
+        d.checks.iter_mut().for_each(|c| c.name = "pos2".into());
+    })
+    .await;
 
     // One change of each kind the old generator lost attributes on.
     let mut to = from.clone();
@@ -297,7 +317,10 @@ async fn mysql_alter_keeps_everything_else() {
     to.indexes.retain(|i| i.name != "ft");
     to.indexes.push(IndexDef { name: "ex".into(), columns: vec!["extra".into()], ..Default::default() });
     to.foreign_keys[0].on_delete = Some("CASCADE".into());
-    to.checks[0].expr = "`qty` >= 0".into();
+    // MySQL before 8.0.16 reads CHECK and drops it.
+    if let Some(c) = to.checks.first_mut() {
+        c.expr = "`qty` >= 0".into();
+    }
     to.options.comment = Some("new".into());
     to.options.collation = Some("utf8mb4_unicode_ci".into());
     to.name = "renamed".into();
@@ -696,4 +719,38 @@ async fn postgres_script_goes_on_and_objects_are_dropped() {
         }
         assert_eq!(t.sql(&lookup).await.len(), 0);
     }
+}
+
+/// Servers disagree on whether CONNECTION_ID() and the sizes in
+/// information_schema are signed. The token makes the driver ask for the id,
+/// as every query from the window does.
+#[tokio::test]
+#[ignore = "needs a throwaway server: DBC_TEST_MYSQL_PORT"]
+async fn mysql_everyday_reads_work_on_any_version() {
+    let mut t = mysql().await;
+    let ns = std::mem::take(&mut t.ns);
+    t.sql(&format!("CREATE DATABASE IF NOT EXISTS {DB}; DROP TABLE IF EXISTS {DB}.r2, {DB}.r")).await;
+    t.ns = ns;
+    t.sql("CREATE TABLE r (id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(20)); INSERT INTO r (name) VALUES ('a'), ('b')").await;
+    let opts = ExecOpts { namespace: Some(t.ns.clone()), token: Some(t.s.start_query("read")), ..Default::default() };
+    let r = t.d.execute(QueryInput::Sql { text: "SELECT * FROM r ORDER BY id".into() }, opts, &t.s).await.unwrap();
+    assert_eq!(r.rows.len(), 2);
+
+    let info = t.d.table_info(&EntityPath { namespace: t.ns.clone(), name: "r".into() }).await.unwrap();
+    for key in ["rows_estimate", "data_length", "index_length", "auto_increment"] {
+        assert!(info[key].is_i64(), "{key}: {info}");
+    }
+    // MySQL 8 sends these names as binary.
+    let found = t.d.entities(&t.ns).await.unwrap();
+    assert!(found.iter().any(|e| e.name == "r" && e.kind == "table"));
+    t.sql("CREATE TABLE r2 (id INT NOT NULL, up INT, KEY k (id), CONSTRAINT r_fk FOREIGN KEY (up) REFERENCES r (id)) ENGINE=InnoDB").await;
+    let m = t.d.describe(&EntityPath { namespace: t.ns.clone(), name: "r2".into() }).await.unwrap();
+    assert!(m.columns[0].name == "id" && !m.columns[0].nullable && m.columns[1].nullable, "{m:?}");
+    assert_eq!(m.foreign_keys[0].ref_table, "r");
+    assert!(m.indexes.iter().any(|i| i.name == "k" && !i.unique));
+    assert!(t.d.namespaces().await.unwrap().iter().any(|n| n.name == DB));
+    assert!(!t.d.user_grants("'root'@'localhost'").await.unwrap().is_empty());
+    assert!(!t.d.process_list().await.unwrap().rows.is_empty());
+    assert!(!t.d.server_info().await.unwrap().rows.is_empty());
+    assert!(!t.d.list_users().await.unwrap().rows.is_empty());
 }

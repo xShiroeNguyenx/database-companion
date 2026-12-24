@@ -31,8 +31,8 @@ impl Cancellable for sqlx::MySql {
         token: &'a Arc<QueryToken>,
     ) -> futures::future::BoxFuture<'a, Result<(), sqlx::Error>> {
         Box::pin(async move {
-            let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()").fetch_one(conn).await?;
-            token.set_target(Some(CancelTarget::Backend(id as i64)));
+            let row = sqlx::query("SELECT CONNECTION_ID()").fetch_one(conn).await?;
+            token.set_target(Some(CancelTarget::Backend(super::mysql::any_int(&row, 0)?)));
             Ok(())
         })
     }

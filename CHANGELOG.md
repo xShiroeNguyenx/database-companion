@@ -6,6 +6,17 @@ All notable changes to Database Companion are documented here. The format is bas
 
 ---
 
+## [1.5.1] — 2026-12-24
+
+Queries work again on MySQL-compatible servers that v1.3.0 to v1.5.0 could not read from.
+
+### Fixed
+- **Every query and table failed on some MySQL‑compatible servers** with *mismatched types; Rust type `u64` … is not compatible with SQL type `BIGINT`*. These servers send the connection id, which *Stop* needs, as a signed number, and the app accepted only an unsigned one.
+- **MySQL 8: the schema tree and table structure could not be loaded** when the server sends object names and column types as binary values.
+- The estimated rows, sizes and next AUTO_INCREMENT value in the table information were left empty when the server sends them as unsigned numbers.
+
+---
+
 ## [1.5.0] — 2026-12-24
 
 The app now tells you when a new version is out.
@@ -212,6 +223,7 @@ Initial core release: a working multi‑engine database client.
 
 ---
 
+[1.5.1]: #151--2026-12-24
 [1.5.0]: #150--2026-12-24
 [1.4.0]: #140--2026-12-24
 [1.3.0]: #130--2026-12-24
