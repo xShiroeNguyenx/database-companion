@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { ipc, type AppInfo } from "../../lib/ipc";
-import { checkForUpdate, installUpdate, UpdaterNotConfigured, type UpdateInfo } from "../../lib/updater";
+import { installUpdate, UpdaterNotConfigured } from "../../lib/updater";
+import { isNewerVersion } from "../../lib/updateCheck";
+import { useSettings } from "../../stores/settings";
+import { useUpdates } from "../../stores/updates";
 import { errorMessage } from "../../types/db";
 import { btn, btnPrimary } from "../ui";
 
@@ -9,14 +12,27 @@ const mb = (n: number) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
 /** Check for, download and install a signed release build. */
 export function UpdatesSection() {
   const [info, setInfo] = useState<AppInfo | null>(null);
-  const [update, setUpdate] = useState<UpdateInfo | null>(null);
-  const [state, setState] = useState<"idle" | "checking" | "current" | "found" | "installing">("idle");
+  const { update, checkedAt, autoError, check: fetchUpdate } = useUpdates();
+  const autoCheck = useSettings((s) => s.autoUpdateCheck);
+  const updateSettings = useSettings((s) => s.update);
+  const [state, setState] = useState<"idle" | "checking" | "current" | "found" | "installing">(
+    update ? "found" : "idle",
+  );
   const [progress, setProgress] = useState<{ done: number; total: number | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notConfigured, setNotConfigured] = useState(false);
 
   useEffect(() => {
-    ipc.appInfo().then(setInfo).catch(() => {});
+    ipc
+      .appInfo()
+      .then((i) => {
+        setInfo(i);
+        // Announced by a check in an earlier run: fetch its notes and installer.
+        const { found, update: ready } = useUpdates.getState();
+        if (found && !ready && isNewerVersion(found, i.version)) void check();
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const check = async () => {
@@ -24,9 +40,7 @@ export function UpdatesSection() {
     setError(null);
     setNotConfigured(false);
     try {
-      const found = await checkForUpdate();
-      setUpdate(found);
-      setState(found ? "found" : "current");
+      setState((await fetchUpdate()) ? "found" : "current");
     } catch (e) {
       setNotConfigured(e instanceof UpdaterNotConfigured);
       setError(errorMessage(e));
@@ -113,6 +127,25 @@ export function UpdatesSection() {
           {error}
         </div>
       )}
+
+      <label className="flex items-start gap-2 text-xs text-zinc-300">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={autoCheck}
+          onChange={(e) => updateSettings({ autoUpdateCheck: e.target.checked })}
+        />
+        <span>
+          Look for a new version once a day
+          <span className="block text-[11px] text-zinc-500">
+            Shows a notice in the status bar. Nothing is installed until you choose to.
+            {checkedAt ? ` Last check: ${new Date(checkedAt).toLocaleString()}.` : ""}
+          </span>
+          {autoCheck && autoError && !error && (
+            <span className="block text-[11px] text-amber-300">The last automatic check failed: {autoError}</span>
+          )}
+        </span>
+      </label>
 
       <p className="text-[11px] leading-5 text-zinc-500">
         Updates are downloaded from the release endpoint in <code>tauri.conf.json</code> and only

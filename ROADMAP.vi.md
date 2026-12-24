@@ -70,7 +70,7 @@ Bắt kịp những tính năng HeidiSQL có, ở những gì dùng hằng ngày
 - **Dữ liệu** — import CSV bỏ qua hoặc ghi đè dòng đã có, mỗi file một dòng vào cột BLOB, sinh sẵn câu SQL và giá trị ô.
 - **Không gian làm việc** — đổi tên và đóng hàng loạt tab, gập code, phím tắt tuỳ biến, SQL log ghi ra đĩa.
 
-### ✅ v1.4.0 — Sửa kết quả truy vấn, tham số & múi giờ an toàn hơn *(hiện tại)*
+### ✅ v1.4.0 — Sửa kết quả truy vấn, tham số & múi giờ an toàn hơn
 Đợt bắt kịp HeidiSQL thứ ba.
 
 - **Kết quả truy vấn** sửa được khi lấy từ một bảng và có đủ khoá chính.
@@ -78,6 +78,10 @@ Bắt kịp những tính năng HeidiSQL có, ở những gì dùng hằng ngày
 - **Lưới** — dán từ bảng tính; mỗi bảng nhớ bộ lọc, thứ tự sắp xếp và cột ẩn.
 - **Cây schema** — xoá view, routine, trigger, event, database, schema và nhiều bảng cùng lúc.
 - **Múi giờ MySQL** — connection theo server; dump và transfer giữ đúng thời điểm giữa các server.
+
+### ✅ v1.5.0 — Thông báo cập nhật *(hiện tại)*
+
+- **Thông báo cập nhật** — mỗi ngày kiểm tra một lần, báo phiên bản mới trên thanh trạng thái và không bao giờ tự cài.
 
 ---
 

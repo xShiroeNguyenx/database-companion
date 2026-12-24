@@ -21,7 +21,7 @@ type SectionKey = (typeof SECTIONS)[number]["key"];
 /** Application preferences, plugins, team sharing and in-app updates. */
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const s = useSettings();
-  const [section, setSection] = useState<SectionKey>("general");
+  const [section, setSection] = useState<SectionKey>(s.dialogSection);
 
   return (
     <Modal title="Settings" onClose={onClose} wide>

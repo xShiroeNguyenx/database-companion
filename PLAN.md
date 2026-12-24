@@ -671,3 +671,10 @@ Test sống: `tests/table_ddl.rs` (`--ignored`, cần server vứt đi; xem đ�
 4. **Tham số `:name`.** `lib/queryParams.ts` thay thành literal theo dialect, bỏ qua chuỗi, comment và `::` của PostgreSQL.
 5. **Nhớ cách xem bảng.** `stores/tableViews.ts`, nằm ở localStorage, không vào workspace export vì bộ lọc có thể chứa dữ liệu.
 6. **Chạy tiếp khi lỗi.** `ExecOpts.stop_on_error`, `QueryResult.errors`; mất kết nối hoặc bấm Stop thì vẫn dừng.
+
+---
+
+## Thông báo cập nhật (v1.5.0 — 2026-12-24) ✅ DONE (CHƯA thử update thật từ bản cũ lên bản mới)
+
+`lib/updateCheck.ts` (luật: một ngày một lần, so version), `stores/updates.ts` (hook `useAutoUpdateCheck`, nhớ bản đã thấy ở
+localStorage `dbc.updates` để mở lại app vẫn báo mà không gọi mạng), nút trên `StatusBar`. Bản dev không tự kiểm.

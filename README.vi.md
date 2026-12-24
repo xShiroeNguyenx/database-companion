@@ -6,7 +6,7 @@
 
 ![Nền tảng](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![Engine](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![Phiên bản](https://img.shields.io/badge/version-1.4.0-success)
+![Phiên bản](https://img.shields.io/badge/version-1.5.0-success)
 ![Stack](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -101,7 +101,7 @@
 - **AI SQL** *(dùng key của bạn)* — sinh SQL từ ngôn ngữ tự nhiên, giải thích hoặc tối ưu một truy vấn, hoặc **chat nhiều lượt** để tinh chỉnh dần rồi chạy ngay bằng một cú nhấp. Mọi lời gọi đều nhận biết schema (bảng, cột, namespace hiện tại và hình dạng kết quả gần nhất). Dùng **Anthropic Claude** (mặc định `claude-opus-4-8`) hoặc **Google Gemini** (mặc định `gemini-2.5-flash`); provider, model và API key cấu hình trong Settings và lưu cục bộ.
 - **Plugin** — manifest JSON khai báo thêm snippet SQL, lệnh trong menu chuột phải và formatter cột, không chứa mã thực thi. Xem [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Chia sẻ nhóm** — export cấu hình kết nối không kèm secret, và chuyển cả workspace (tab, mục yêu thích, snippet, lịch sao lưu, dashboard) giữa các máy.
-- **Cập nhật trong ứng dụng** — kiểm tra, tải và cài bản phát hành đã ký ngay tại Settings → Updates. Xem [docs/UPDATES.md](docs/UPDATES.md).
+- **Cập nhật trong ứng dụng** — mỗi ngày kiểm tra một lần và báo phiên bản mới trên thanh trạng thái (tắt được); tải và cài bản phát hành đã ký tại Settings → Updates. Xem [docs/UPDATES.md](docs/UPDATES.md).
 - **Giao diện sáng & tối**, batch size / giới hạn dòng / cỡ chữ editor điều chỉnh được, và màu kết nối theo từng profile.
 - **Phím tắt** — `Ctrl+Enter` chạy · `Ctrl+Shift+Enter` chạy câu lệnh tại con trỏ · `Ctrl+T` tab truy vấn mới · `Ctrl+W` đóng tab · `Ctrl+K` command palette · `Ctrl+F` tìm trong kết quả · `Ctrl+S` lưu `.sql` · `Delete` trên lưới: set NULL (cell) / đánh dấu xóa (dòng). Phần lớn đổi được trong Settings → Shortcuts.
 - **Trạng thái cửa sổ** được nhớ giữa các lần mở.
@@ -209,7 +209,7 @@ Xem [PLAN.md](PLAN.md) để biết thiết kế kỹ thuật đầy đủ và l
 ## Roadmap & changelog
 
 - **[ROADMAP.vi.md](ROADMAP.vi.md)** — các cột mốc đã phát hành và những gì đang cân nhắc tiếp theo.
-- **[CHANGELOG.vi.md](CHANGELOG.vi.md)** — lịch sử phiên bản (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0).
+- **[CHANGELOG.vi.md](CHANGELOG.vi.md)** — lịch sử phiên bản (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0 → v1.5.0).
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — cách viết một manifest plugin.
 - **[docs/UPDATES.md](docs/UPDATES.md)** — bật cập nhật trong ứng dụng cho bản build của bạn.
 

@@ -6,6 +6,15 @@ All notable changes to Database Companion are documented here. The format is bas
 
 ---
 
+## [1.5.0] — 2026-12-24
+
+The app now tells you when a new version is out.
+
+### Added
+- **Update notice** — once a day the app looks for a new version and shows it in the status bar; click the notice to read the release notes and install. Nothing is installed on its own. The check asks GitHub for the latest release, and can be turned off in Settings → Updates.
+
+---
+
 ## [1.4.0] — 2026-12-24
 
 Edit data right in a query result, drop objects from the tree, paste from a spreadsheet, and use parameters in queries. MySQL and MariaDB connections now use the server's time zone.
@@ -203,6 +212,7 @@ Initial core release: a working multi‑engine database client.
 
 ---
 
+[1.5.0]: #150--2026-12-24
 [1.4.0]: #140--2026-12-24
 [1.3.0]: #130--2026-12-24
 [1.2.0]: #120--2026-12-24

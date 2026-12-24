@@ -6,7 +6,7 @@
 
 ![プラットフォーム](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![エンジン](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![バージョン](https://img.shields.io/badge/version-1.4.0-success)
+![バージョン](https://img.shields.io/badge/version-1.5.0-success)
 ![スタック](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -101,7 +101,7 @@
 - **AI SQL** *(自分の API キーを使用)* — 自然言語からの SQL 生成、クエリの説明や最適化に加え、複数ターンでクエリを洗練させる**反復チャット**（ワンクリック実行つき）。すべての呼び出しはスキーマを認識します（テーブル、列、現在のネームスペース、直近の結果の形）。**Anthropic Claude**（既定 `claude-opus-4-8`）または **Google Gemini**（既定 `gemini-2.5-flash`）を使用し、プロバイダー・モデル・API キーは設定で構成してローカルに保存されます。
 - **プラグイン** — 宣言的な JSON マニフェストが SQL スニペット、コンテキストメニューコマンド、列フォーマッターを追加します（実行可能コードは含みません）。[docs/PLUGINS.md](docs/PLUGINS.md) を参照。
 - **チーム共有** — シークレットを含まない接続構成のエクスポートと、ワークスペース全体（タブ、お気に入り、スニペット、スケジュール、ダッシュボード）のマシン間移動。
-- **アプリ内更新** — 設定 → Updates から署名済みリリースを確認・ダウンロード・インストール。[docs/UPDATES.md](docs/UPDATES.md) を参照。
+- **アプリ内更新** — 1 日 1 回確認し、新しいバージョンをステータスバーで通知（オフにできます）。設定 → Updates から署名済みリリースをダウンロード・インストール。[docs/UPDATES.md](docs/UPDATES.md) を参照。
 - **ライト/ダークテーマ**、調整可能なバッチサイズ / 行数上限 / エディターフォント、プロファイルごとの接続色。
 - **キーボードショートカット** — `Ctrl+Enter` 実行 · `Ctrl+Shift+Enter` カーソル位置の文を実行 · `Ctrl+T` 新規クエリタブ · `Ctrl+W` タブを閉じる · `Ctrl+K` コマンドパレット · `Ctrl+F` 結果内検索 · `Ctrl+S` `.sql` 保存 · グリッド上の `Delete`: NULL に設定（セル）/ 削除マーク（行）。多くは設定 → Shortcuts で変更できます。
 - **ウィンドウ状態**は起動間で記憶されます。
@@ -209,7 +209,7 @@ src-tauri/src/
 ## ロードマップと変更履歴
 
 - **[ROADMAP.ja.md](ROADMAP.ja.md)** — リリース済みのマイルストーンと、次に検討中の項目。
-- **[CHANGELOG.ja.md](CHANGELOG.ja.md)** — バージョン履歴（v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0）。
+- **[CHANGELOG.ja.md](CHANGELOG.ja.md)** — バージョン履歴（v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0 → v1.5.0）。
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — プラグインマニフェストの書き方。
 - **[docs/UPDATES.md](docs/UPDATES.md)** — 自分のビルドでアプリ内更新を有効にする方法。
 

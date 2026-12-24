@@ -6,7 +6,7 @@
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![Engines](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![Version](https://img.shields.io/badge/version-1.4.0-success)
+![Version](https://img.shields.io/badge/version-1.5.0-success)
 ![Stack](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -101,7 +101,7 @@ Built on **Tauri 2**, it ships as a small native desktop application for Windows
 - **AI SQL** *(bring your own key)* — generate SQL from natural language, explain or optimize a query, or hold an **iterative chat** that refines a query over several turns and runs it in one click. Every call is schema‑aware (tables, columns, current namespace, and the shape of your last result). Uses **Anthropic Claude** (default `claude-opus-4-8`) or **Google Gemini** (default `gemini-2.5-flash`); provider, model, and API key are configured in Settings and stored locally.
 - **Plugins** — declarative JSON manifests add SQL snippets, context‑menu commands, and column formatters, with no executable code. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Team sharing** — export connection configurations without their secrets, and move a whole workspace (tabs, favorites, snippets, schedules, dashboards) between machines.
-- **In‑app updates** — check, download, and install signed releases from Settings → Updates. See [docs/UPDATES.md](docs/UPDATES.md).
+- **In‑app updates** — a daily check announces new versions in the status bar (can be turned off); download and install signed releases from Settings → Updates. See [docs/UPDATES.md](docs/UPDATES.md).
 - **Light & dark themes**, adjustable batch size / row limits / editor font, and per‑profile connection colors.
 - **Keyboard shortcuts** — `Ctrl+Enter` run · `Ctrl+Shift+Enter` run current statement · `Ctrl+T` new query tab · `Ctrl+W` close tab · `Ctrl+K` command palette · `Ctrl+F` find in results · `Ctrl+S` save `.sql` · `Delete` on the grid: set NULL (cell) / mark for deletion (row). Most can be changed in Settings → Shortcuts.
 - **Window state** is remembered across launches.
@@ -209,7 +209,7 @@ See [PLAN.md](PLAN.md) for the full technical design and rationale.
 ## Roadmap & changelog
 
 - **[ROADMAP.md](ROADMAP.md)** — shipped milestones and what's under consideration next.
-- **[CHANGELOG.md](CHANGELOG.md)** — version history (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0).
+- **[CHANGELOG.md](CHANGELOG.md)** — version history (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0 → v1.5.0).
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — writing a plugin manifest.
 - **[docs/UPDATES.md](docs/UPDATES.md)** — enabling in‑app updates for your own builds.
 

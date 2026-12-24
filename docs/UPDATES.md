@@ -64,6 +64,11 @@ In the GitHub repository, **Settings → Secrets and variables → Actions**:
 
 ## How the check behaves
 
+- The app checks by itself at most once a day (at start, and while it stays
+  open) and shows a new version in the status bar. A failed check is retried
+  after an hour; the reason is shown only in Settings → **Updates**, where the
+  daily check can also be turned off. Development builds skip it.
+- Nothing is downloaded or installed until the user clicks *Install*.
 - The app requests the manifest, compares its `version` with
   `CARGO_PKG_VERSION`, and offers the update only if it is newer.
 - The downloaded bundle's minisign signature is verified against `pubkey`

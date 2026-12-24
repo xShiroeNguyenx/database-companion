@@ -36,6 +36,8 @@ export interface Settings {
   askParams: boolean;
   /** Reopen tables with their last filter, order and hidden columns. */
   rememberViews: boolean;
+  /** Look for a new version once a day and say so in the status bar. */
+  autoUpdateCheck: boolean;
   /** Keyboard shortcuts that differ from the defaults. */
   shortcuts: ShortcutMap;
 }
@@ -56,6 +58,7 @@ const DEFAULTS: Settings = {
   stopOnError: true,
   askParams: true,
   rememberViews: true,
+  autoUpdateCheck: true,
   shortcuts: {},
 };
 
@@ -91,6 +94,7 @@ function persist(s: Settings) {
         stopOnError: s.stopOnError,
         askParams: s.askParams,
         rememberViews: s.rememberViews,
+        autoUpdateCheck: s.autoUpdateCheck,
         shortcuts: s.shortcuts,
       }),
     );
@@ -102,7 +106,9 @@ function persist(s: Settings) {
 interface SettingsStore extends Settings {
   /** Settings dialog visibility (UI state — not persisted). */
   dialogOpen: boolean;
-  setDialogOpen: (open: boolean) => void;
+  /** Section the dialog opens on. */
+  dialogSection: "general" | "updates";
+  setDialogOpen: (open: boolean, section?: "general" | "updates") => void;
   update: (patch: Partial<Settings>) => void;
   reset: () => void;
 }
@@ -110,8 +116,9 @@ interface SettingsStore extends Settings {
 export const useSettings = create<SettingsStore>((set) => ({
   ...load(),
   dialogOpen: false,
+  dialogSection: "general",
 
-  setDialogOpen: (open) => set({ dialogOpen: open }),
+  setDialogOpen: (open, section = "general") => set({ dialogOpen: open, dialogSection: section }),
 
   update: (patch) =>
     set((s) => {

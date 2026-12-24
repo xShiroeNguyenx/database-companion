@@ -6,6 +6,15 @@ Mọi thay đổi đáng chú ý của Database Companion được ghi lại ở
 
 ---
 
+## [1.5.0] — 2026-12-24
+
+App giờ tự báo khi có phiên bản mới.
+
+### Thêm mới
+- **Thông báo cập nhật** — mỗi ngày một lần app kiểm tra phiên bản mới và hiện trên thanh trạng thái; bấm vào để đọc ghi chú phát hành và cài. App không bao giờ tự cài. Việc kiểm tra gọi tới GitHub để hỏi bản phát hành mới nhất, và tắt được trong Settings → Updates.
+
+---
+
 ## [1.4.0] — 2026-12-24
 
 Sửa dữ liệu ngay trong kết quả truy vấn, xoá object từ cây, dán từ bảng tính và dùng tham số trong truy vấn. Connection MySQL và MariaDB giờ dùng múi giờ của server.
@@ -203,6 +212,7 @@ Bản lõi ban đầu: một client database đa engine hoạt động được.
 
 ---
 
+[1.5.0]: #150--2026-12-24
 [1.4.0]: #140--2026-12-24
 [1.3.0]: #130--2026-12-24
 [1.2.0]: #120--2026-12-24

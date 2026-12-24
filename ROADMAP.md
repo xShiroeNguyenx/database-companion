@@ -70,7 +70,7 @@ The second round of HeidiSQL catch‑up.
 - **Data** — CSV import that skips or overwrites existing rows, one row per file into a BLOB column, generated SQL statements and cell values.
 - **Workspace** — tab renaming and bulk closing, code folding, custom shortcuts, the SQL log on disk.
 
-### ✅ v1.4.0 — Editable results, parameters & safer time zones *(current)*
+### ✅ v1.4.0 — Editable results, parameters & safer time zones
 The third round of HeidiSQL catch‑up.
 
 - **Query results** can be edited when they come from one table with its primary key.
@@ -78,6 +78,10 @@ The third round of HeidiSQL catch‑up.
 - **Grid** — paste from a spreadsheet; each table remembers its filter, sort order and hidden columns.
 - **Schema tree** — drop views, routines, triggers, events, databases, schemas and several tables at once.
 - **MySQL time zones** — connections follow the server; dumps and transfers keep the same moment between servers.
+
+### ✅ v1.5.0 — Update notice *(current)*
+
+- **Update notice** — a daily check that announces a new version in the status bar, and never installs it on its own.
 
 ---
 

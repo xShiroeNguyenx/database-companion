@@ -3,6 +3,8 @@ import { ipc, type AppInfo } from "../../lib/ipc";
 import { useConnections } from "../../stores/connections";
 import { useSettings } from "../../stores/settings";
 import { useSqlLog } from "../../stores/sqlLog";
+import { useAutoUpdateCheck, useUpdates } from "../../stores/updates";
+import { isNewerVersion } from "../../lib/updateCheck";
 import { SettingsDialog } from "../settings/SettingsDialog";
 
 export function StatusBar() {
@@ -15,6 +17,10 @@ export function StatusBar() {
   const setLogOpen = useSqlLog((s) => s.setOpen);
   const logErrors = useSqlLog((s) => s.entries.reduce((n, e) => n + (e.ok ? 0 : 1), 0));
 
+  const autoCheck = useSettings((s) => s.autoUpdateCheck);
+  const found = useUpdates((s) => s.found);
+  useAutoUpdateCheck();
+
   useEffect(() => {
     ipc
       .appInfo()
@@ -23,6 +29,9 @@ export function StatusBar() {
   }, []);
 
   const connected = Object.values(states).filter((s) => s.connected).length;
+
+  // `found` outlives a restart, so compare: it may be the version running now.
+  const newVersion = autoCheck && info && found && isNewerVersion(found, info.version) ? found : null;
 
   return (
     <div className="flex h-6 shrink-0 items-center justify-between border-t border-zinc-800 bg-zinc-950 px-3 text-[11px] text-zinc-500">
@@ -35,6 +44,15 @@ export function StatusBar() {
         >
           SQL log{logErrors > 0 ? ` · ${logErrors} error${logErrors > 1 ? "s" : ""}` : ""}
         </button>
+        {newVersion && (
+          <button
+            className="rounded bg-sky-700 px-1.5 text-white hover:bg-sky-600"
+            title="See what is new and install it"
+            onClick={() => setShowSettings(true, "updates")}
+          >
+            ⬆ v{newVersion} available
+          </button>
+        )}
         <span>{info ? `${info.name} v${info.version}` : "…"}</span>
         <button
           className="rounded px-1 text-zinc-500 hover:text-zinc-200"
