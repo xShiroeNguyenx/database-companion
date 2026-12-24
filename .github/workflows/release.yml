@@ -1,0 +1,80 @@
+name: Release
+
+# Builds installers for Windows, macOS (Intel + Apple Silicon) and Linux, and
+# publishes them to a GitHub release together with the `latest.json` manifest
+# the in-app updater reads.
+#
+# Required repository secrets (see docs/UPDATES.md):
+#   TAURI_SIGNING_PRIVATE_KEY           — minisign private key (`npm run tauri signer generate`)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  — its password ("" if you generated it without one)
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  release:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows
+            args: ""
+          - os: macos-latest
+            label: macos-arm
+            args: "--target aarch64-apple-darwin"
+          - os: macos-latest
+            label: macos-intel
+            args: "--target x86_64-apple-darwin"
+          - os: ubuntu-22.04
+            label: linux
+            args: ""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf \
+            build-essential \
+            file
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --legacy-peer-deps
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: release-${{ matrix.label }}
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Database Companion ${{ github.ref_name }}"
+          releaseBody: "See CHANGELOG.md for what changed."
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}

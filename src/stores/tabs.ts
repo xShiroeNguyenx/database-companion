@@ -1,0 +1,176 @@
+import { create } from "zustand";
+import type { EntityPath, NamespacePath, TableDef } from "../types/db";
+import { useConnections } from "./connections";
+
+export type TabKind =
+  | "welcome"
+  | "query"
+  | "table"
+  | "mongo"
+  | "redis"
+  | "designer"
+  | "erd"
+  | "history"
+  | "definition"
+  | "monitor"
+  | "sync"
+  | "users"
+  | "compare"
+  | "plan"
+  | "dashboard"
+  /** find text in every table of a namespace */
+  | "search"
+  /** object sizes and table statistics of a namespace */
+  | "overview";
+
+export interface TabPayload {
+  /** query tab */
+  sql?: string;
+  namespace?: NamespacePath;
+  /** table / mongo / definition tab */
+  entity?: EntityPath;
+  /** designer tab */
+  tableDef?: TableDef | null;
+  /** redis tab */
+  redisDb?: number;
+  /** definition tab: object kind (table/view/procedure/function/trigger/event) */
+  objectKind?: string;
+  /** table tab: WHERE filter to open with (foreign-key navigation) */
+  initialWhere?: string;
+}
+
+export interface Tab {
+  id: string;
+  kind: TabKind;
+  title: string;
+  profileId: string | null;
+  payload: TabPayload;
+}
+
+interface TabsStore {
+  tabs: Tab[];
+  activeId: string | null;
+  open: (tab: Omit<Tab, "id"> & { id?: string }) => string;
+  close: (id: string) => void;
+  setActive: (id: string) => void;
+  update: (id: string, patch: Partial<TabPayload>) => void;
+  rename: (id: string, title: string) => void;
+}
+
+const STORAGE_KEY = "dbc.workspace";
+
+const welcomeTab: Tab = {
+  id: "welcome",
+  kind: "welcome",
+  title: "Welcome",
+  profileId: null,
+  payload: {},
+};
+
+interface Persisted {
+  tabs: Tab[];
+  activeId: string | null;
+}
+
+/** Restore the last workspace (tabs + active id), minus any live results. */
+function loadWorkspace(): Persisted {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Persisted;
+      if (Array.isArray(p.tabs) && p.tabs.length > 0) return p;
+    }
+  } catch {
+    // Corrupt storage → fresh workspace.
+  }
+  return { tabs: [welcomeTab], activeId: "welcome" };
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleSave(tabs: Tab[], activeId: string | null) {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ tabs, activeId }));
+    } catch {
+      // Ignore quota / disabled storage.
+    }
+  }, 400);
+}
+
+const initial = loadWorkspace();
+
+// Continue id numbering past the highest restored `tab-N` to avoid collisions.
+let counter = initial.tabs.reduce((max, t) => {
+  const m = /^tab-(\d+)$/.exec(t.id);
+  return m ? Math.max(max, Number(m[1])) : max;
+}, 0);
+
+export const useTabs = create<TabsStore>((set, get) => ({
+  tabs: initial.tabs,
+  activeId: initial.activeId,
+
+  open: (tab) => {
+    const id = tab.id ?? `tab-${++counter}`;
+    const existing = get().tabs.find((t) => t.id === id);
+    if (!existing) {
+      set((s) => ({ tabs: [...s.tabs, { ...tab, id }], activeId: id }));
+    } else {
+      set({ activeId: id });
+    }
+    return id;
+  },
+
+  close: (id) => {
+    set((s) => {
+      const idx = s.tabs.findIndex((t) => t.id === id);
+      const tabs = s.tabs.filter((t) => t.id !== id);
+      let activeId = s.activeId;
+      if (activeId === id) {
+        activeId = tabs[Math.min(idx, tabs.length - 1)]?.id ?? null;
+      }
+      return { tabs, activeId };
+    });
+  },
+
+  setActive: (id) => set({ activeId: id }),
+
+  update: (id, patch) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === id ? { ...t, payload: { ...t.payload, ...patch } } : t)),
+    })),
+
+  rename: (id, title) =>
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, title } : t)) })),
+}));
+
+/**
+ * Open a SQL editor tab. Without `profileId` it uses the connection of the
+ * active tab, else the first live one. The namespace of the active tab is
+ * inherited so "New query" from a table lands in that table's database.
+ */
+export function openQueryTab(profileId?: string | null): string | null {
+  const ts = useTabs.getState();
+  const cs = useConnections.getState();
+  const active = ts.tabs.find((t) => t.id === ts.activeId);
+  const id =
+    profileId ??
+    active?.profileId ??
+    cs.profiles.find((p) => cs.states[p.id]?.connected)?.id ??
+    null;
+  if (!id) return null;
+  const profile = cs.profiles.find((p) => p.id === id);
+  const namespace =
+    active?.profileId === id
+      ? (active?.payload.namespace ?? active?.payload.entity?.namespace)
+      : undefined;
+  return ts.open({
+    kind: "query",
+    title: `Query · ${profile?.name ?? ""}`,
+    profileId: id,
+    payload: { sql: "", namespace },
+  });
+}
+
+// Persist the workspace (debounced) whenever tabs or the active id change.
+useTabs.subscribe((state) => scheduleSave(state.tabs, state.activeId));

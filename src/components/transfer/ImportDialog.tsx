@@ -1,0 +1,264 @@
+import { useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { ipc } from "../../lib/ipc";
+import {
+  autoMapColumns,
+  bulkMethodLabel,
+  CSV_DELIMITERS,
+  CSV_ENCODINGS,
+  delimiterLabel,
+} from "../../lib/transferOptions";
+import { useConnections } from "../../stores/connections";
+import type { CsvPreview, EntityPath, ProgressEvent } from "../../types/db";
+import { errorMessage } from "../../types/db";
+import { btn, btnPrimary, inputCls, labelCls, Modal } from "../ui";
+
+interface Props {
+  profileId: string;
+  entity: EntityPath;
+  columns: string[];
+  onClose: () => void;
+}
+
+export function ImportDialog({ profileId, entity, columns, onClose }: Props) {
+  const engine = useConnections((s) => s.profiles.find((p) => p.id === profileId)?.engine);
+  const bulkLabel = bulkMethodLabel(engine);
+  const [path, setPath] = useState<string | null>(null);
+  const [hasHeader, setHasHeader] = useState(true);
+  const [delimiter, setDelimiter] = useState("auto");
+  const [encoding, setEncoding] = useState("auto");
+  const [emptyIsNull, setEmptyIsNull] = useState(true);
+  const [backslashN, setBackslashN] = useState(true);
+  const [method, setMethod] = useState<"rows" | "bulk">(bulkLabel ? "bulk" : "rows");
+  const [preview, setPreview] = useState<CsvPreview | null>(null);
+  const [mapping, setMapping] = useState<(string | null)[]>([]);
+  const [status, setStatus] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+  const jobRef = useRef<string | null>(null);
+
+  const loadPreview = async (p: string, header: boolean, delim: string, enc: string) => {
+    try {
+      const pv = await ipc.importCsvPreview(p, header, delim, enc);
+      setPreview(pv);
+      setStatus(null);
+      setMapping(autoMapColumns(pv.headers, columns));
+    } catch (e) {
+      setPreview(null);
+      setStatus(`Error: ${errorMessage(e)}`);
+    }
+  };
+
+  const pick = async () => {
+    const p = await open({ filters: [{ name: "CSV", extensions: ["csv", "tsv", "txt"] }] });
+    if (typeof p !== "string") return;
+    setPath(p);
+    await loadPreview(p, hasHeader, delimiter, encoding);
+  };
+
+  const reload = (next: { header?: boolean; delim?: string; enc?: string }) => {
+    const h = next.header ?? hasHeader;
+    const d = next.delim ?? delimiter;
+    const e = next.enc ?? encoding;
+    if (next.header !== undefined) setHasHeader(h);
+    if (next.delim !== undefined) setDelimiter(d);
+    if (next.enc !== undefined) setEncoding(e);
+    if (path) void loadPreview(path, h, d, e);
+  };
+
+  const start = async () => {
+    if (!path || !preview) return;
+    setRunning(true);
+    setStatus("Importing…");
+    const onProgress = (e: ProgressEvent) => {
+      if (e.kind === "progress") setStatus(`${e.rows.toLocaleString()} rows inserted…`);
+      if (e.kind === "done") {
+        setStatus(`Done — ${e.rows.toLocaleString()} rows inserted`);
+        setRunning(false);
+      }
+      if (e.kind === "error") {
+        setStatus(`Error: ${e.message}`);
+        setRunning(false);
+      }
+    };
+    try {
+      jobRef.current = await ipc.importCsv(
+        profileId,
+        entity,
+        {
+          path,
+          has_header: hasHeader,
+          mapping,
+          // What the preview resolved, so the import reads the file the same way.
+          delimiter: preview.delimiter,
+          encoding: preview.encoding,
+          empty_is_null: emptyIsNull,
+          backslash_n_null: backslashN,
+          method: bulkLabel ? method : "rows",
+        },
+        onProgress,
+      );
+    } catch (e) {
+      setStatus(`Error: ${errorMessage(e)}`);
+      setRunning(false);
+    }
+  };
+
+  const cancel = async () => {
+    if (jobRef.current) await ipc.cancelJob(jobRef.current);
+    setRunning(false);
+    setStatus("Cancelled — rows already written stay in the table");
+  };
+
+  return (
+    <Modal title={`Import CSV → ${entity.name}`} wide onClose={onClose}>
+      <div className="mb-3 flex items-center gap-3">
+        <button className={btn} onClick={() => void pick()} disabled={running}>
+          Choose CSV…
+        </button>
+        <label className="flex items-center gap-1.5 text-xs text-zinc-400">
+          <input
+            type="checkbox"
+            checked={hasHeader}
+            disabled={running}
+            onChange={(e) => reload({ header: e.target.checked })}
+          />
+          First row is header
+        </label>
+        {path && <span className="truncate text-[11px] text-zinc-500">{path}</span>}
+      </div>
+
+      <div className="mb-3 grid grid-cols-3 gap-3">
+        <div>
+          <label className={labelCls}>Separator</label>
+          <select
+            className={inputCls}
+            value={delimiter}
+            disabled={running}
+            onChange={(e) => reload({ delim: e.target.value })}
+          >
+            {CSV_DELIMITERS.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.label}
+                {d.id === "auto" && preview ? ` (${delimiterLabel(preview.delimiter)})` : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={labelCls}>Encoding</label>
+          <select
+            className={inputCls}
+            value={encoding}
+            disabled={running}
+            onChange={(e) => reload({ enc: e.target.value })}
+          >
+            {CSV_ENCODINGS.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.label}
+                {d.id === "auto" && preview ? ` (${preview.encoding})` : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={labelCls}>Method</label>
+          <select
+            className={inputCls}
+            value={bulkLabel ? method : "rows"}
+            disabled={running || !bulkLabel}
+            onChange={(e) => setMethod(e.target.value as "rows" | "bulk")}
+          >
+            {bulkLabel && <option value="bulk">Fast ({bulkLabel})</option>}
+            <option value="rows">Row by row</option>
+          </select>
+        </div>
+      </div>
+      <div className="mb-3 flex gap-4 text-xs text-zinc-400">
+        <label className="flex items-center gap-1.5">
+          <input type="checkbox" checked={emptyIsNull} disabled={running} onChange={(e) => setEmptyIsNull(e.target.checked)} />
+          Empty field → NULL
+        </label>
+        <label className="flex items-center gap-1.5">
+          <input type="checkbox" checked={backslashN} disabled={running} onChange={(e) => setBackslashN(e.target.checked)} />
+          <code>\N</code> → NULL
+        </label>
+      </div>
+
+      {preview && (
+        <div className="mb-3 max-h-72 overflow-auto rounded border border-zinc-800">
+          <table className="w-full text-xs">
+            <thead className="sticky top-0 bg-zinc-950">
+              <tr>
+                {preview.headers.map((h, i) => (
+                  <th key={i} className="border-b border-zinc-800 px-2 py-1 text-left">
+                    <div className="text-zinc-400">{h}</div>
+                    <select
+                      className={`${inputCls} mt-1`}
+                      value={mapping[i] ?? ""}
+                      disabled={running}
+                      onChange={(e) =>
+                        setMapping((m) => {
+                          const next = [...m];
+                          next[i] = e.target.value || null;
+                          return next;
+                        })
+                      }
+                    >
+                      <option value="">(skip)</option>
+                      {columns.map((c) => (
+                        <option key={c} value={c}>
+                          → {c}
+                        </option>
+                      ))}
+                    </select>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {preview.rows.map((r, ri) => (
+                <tr key={ri} className="odd:bg-zinc-900/50">
+                  {preview.headers.map((_, ci) => (
+                    <td key={ci} className="max-w-48 truncate px-2 py-0.5 text-zinc-300">
+                      {r[ci] ?? ""}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {method === "bulk" && bulkLabel && (
+        <p className="mb-3 text-[11px] text-zinc-500">
+          Fast mode writes {engine === "postgres" ? "5,000 rows per COPY" : "5,000 rows per transaction"}; if a batch
+          fails, earlier batches stay in the table.
+        </p>
+      )}
+
+      {status && (
+        <div className="mb-3 rounded bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-300">{status}</div>
+      )}
+
+      <div className="flex justify-end gap-2">
+        {running ? (
+          <button className={btn} onClick={() => void cancel()}>
+            Stop
+          </button>
+        ) : (
+          <button className={btn} onClick={onClose}>
+            Close
+          </button>
+        )}
+        <button
+          className={btnPrimary}
+          onClick={() => void start()}
+          disabled={running || !preview || mapping.every((m) => m === null)}
+        >
+          Import
+        </button>
+      </div>
+    </Modal>
+  );
+}

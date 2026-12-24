@@ -1,0 +1,108 @@
+import { create } from "zustand";
+
+export type ThemeMode = "dark" | "light";
+export type AiProvider = "claude" | "gemini";
+
+/** User-tunable preferences, persisted to localStorage. */
+export interface Settings {
+  /** Rows fetched per page (execute_query / fetch_more). */
+  batchSize: number;
+  /** Editor / definition / mongo CodeMirror font size in px. */
+  editorFontSize: number;
+  /** Ask for confirmation before destructive actions (drop/truncate/delete). */
+  confirmDialogs: boolean;
+  /** Colour theme. */
+  theme: ThemeMode;
+  /** Which AI backend to use for SQL features. */
+  aiProvider: AiProvider;
+  /** Anthropic API key for AI SQL features (stored locally). */
+  aiApiKey: string;
+  /** Claude model id for AI features. */
+  aiModel: string;
+  /** Google Gemini API key (stored locally). */
+  geminiApiKey: string;
+  /** Gemini model id. */
+  geminiModel: string;
+}
+
+const DEFAULTS: Settings = {
+  batchSize: 500,
+  editorFontSize: 13,
+  confirmDialogs: true,
+  theme: "dark",
+  aiProvider: "claude",
+  aiApiKey: "",
+  aiModel: "claude-opus-4-8",
+  geminiApiKey: "",
+  geminiModel: "gemini-2.5-flash",
+};
+
+const STORAGE_KEY = "dbc.settings";
+
+function load(): Settings {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Settings>) };
+  } catch {
+    // Corrupt storage → fall back to defaults.
+  }
+  return DEFAULTS;
+}
+
+function persist(s: Settings) {
+  try {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        batchSize: s.batchSize,
+        editorFontSize: s.editorFontSize,
+        confirmDialogs: s.confirmDialogs,
+        theme: s.theme,
+        aiProvider: s.aiProvider,
+        aiApiKey: s.aiApiKey,
+        aiModel: s.aiModel,
+        geminiApiKey: s.geminiApiKey,
+        geminiModel: s.geminiModel,
+      }),
+    );
+  } catch {
+    // Ignore quota / disabled storage.
+  }
+}
+
+interface SettingsStore extends Settings {
+  /** Settings dialog visibility (UI state — not persisted). */
+  dialogOpen: boolean;
+  setDialogOpen: (open: boolean) => void;
+  update: (patch: Partial<Settings>) => void;
+  reset: () => void;
+}
+
+export const useSettings = create<SettingsStore>((set) => ({
+  ...load(),
+  dialogOpen: false,
+
+  setDialogOpen: (open) => set({ dialogOpen: open }),
+
+  update: (patch) =>
+    set((s) => {
+      const next = { ...s, ...patch };
+      persist(next);
+      return next;
+    }),
+
+  reset: () =>
+    set(() => {
+      persist(DEFAULTS);
+      return { ...DEFAULTS };
+    }),
+}));
+
+/**
+ * Confirm a destructive action, honouring the "confirm dialogs" setting.
+ * When confirmations are disabled the action proceeds silently.
+ */
+export function confirmAction(message: string): boolean {
+  if (!useSettings.getState().confirmDialogs) return true;
+  return confirm(message);
+}

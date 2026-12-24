@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+}
+
+body {
+  margin: 0;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+/*
+ * Light theme. The app is authored dark-first on the neutral `zinc` ramp
+ * (backgrounds at 900/950, text at 200/300, borders at 800) plus a `red`
+ * ramp for danger/error surfaces. Tailwind v4 compiles every colour utility
+ * to `var(--color-<name>-<n>)`, so we produce a light theme by *inverting*
+ * those two ramps here — no per-component changes needed. `sky` (accent) and
+ * the small `amber`/`emerald` highlight accents are intentionally left as-is.
+ */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* zinc — inverted (N ↔ 1000−N) */
+  --color-zinc-50: #09090b;
+  --color-zinc-100: #18181b;
+  --color-zinc-200: #27272a;
+  --color-zinc-300: #3f3f46;
+  --color-zinc-400: #52525b;
+  --color-zinc-500: #71717a;
+  --color-zinc-600: #a1a1aa;
+  --color-zinc-700: #d4d4d8;
+  --color-zinc-800: #e4e4e7;
+  --color-zinc-900: #f4f4f5;
+  --color-zinc-950: #fafafa;
+
+  /* red — inverted so dark error surfaces become light-red with dark-red text */
+  --color-red-50: #450a0a;
+  --color-red-100: #7f1d1d;
+  --color-red-200: #991b1b;
+  --color-red-300: #b91c1c;
+  --color-red-400: #dc2626;
+  --color-red-500: #ef4444;
+  --color-red-600: #f87171;
+  --color-red-700: #fca5a5;
+  --color-red-800: #fecaca;
+  --color-red-900: #fee2e2;
+  --color-red-950: #fef2f2;
+}

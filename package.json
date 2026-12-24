@@ -1,0 +1,53 @@
+{
+  "name": "database-companion",
+  "private": true,
+  "version": "1.1.0",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "clippy": "cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.3",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/search": "^6.7.0",
+    "@glideapps/glide-data-grid": "^6.0.3",
+    "@tailwindcss/vite": "^4.3.0",
+    "@tanstack/react-virtual": "^3.14.2",
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2.7.1",
+    "@tauri-apps/plugin-opener": "^2",
+    "@tauri-apps/plugin-process": "^2.3.1",
+    "@tauri-apps/plugin-updater": "^2.10.1",
+    "@uiw/react-codemirror": "^4.25.10",
+    "@xyflow/react": "^12.11.0",
+    "elkjs": "^0.11.1",
+    "html-to-image": "^1.11.13",
+    "lodash": "^4.18.1",
+    "marked": "^18.0.5",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-number-format": "^5.4.5",
+    "react-resizable-panels": "^4.11.2",
+    "react-responsive-carousel": "^3.2.23",
+    "sql-formatter": "^15.8.1",
+    "tailwindcss": "^4.3.0",
+    "zustand": "^5.0.14"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^4.6.0",
+    "typescript": "~5.8.3",
+    "vite": "^7.0.4",
+    "vitest": "^3.2.7"
+  }
+}

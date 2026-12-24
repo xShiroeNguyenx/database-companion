@@ -1,0 +1,384 @@
+//! Generic streaming execution engine shared by the sqlite/mysql/postgres
+//! drivers. Statements run sequentially on ONE pooled connection (so `USE db`
+//! / `SET search_path` stick); the final row-returning statement is streamed
+//! through a `SessionRegistry` channel for pagination.
+
+use std::time::Instant;
+
+use futures::StreamExt;
+use sqlx::{Column, Database, Either, Executor, IntoArguments, Pool, Row, TypeInfo};
+use tokio::sync::oneshot;
+
+use crate::core::query::{ColumnMeta, ExecOpts, QueryResult, StaticResult};
+use crate::core::session::{row_channel, SessionRegistry};
+use crate::core::value::DbValue;
+use crate::error::AppError;
+
+use super::sql_common::{returns_rows, split_statements, Dialect};
+
+pub type DecodeFn<DB> = fn(&<DB as Database>::Row) -> Result<Vec<DbValue>, AppError>;
+pub type AffectedFn<DB> = fn(&<DB as Database>::QueryResult) -> u64;
+
+#[allow(deprecated)] // fetch_many: the Either<done, row> stream has no 0.8 replacement
+#[allow(clippy::too_many_arguments)]
+pub async fn run_script<DB>(
+    pool: &Pool<DB>,
+    dialect: Dialect,
+    script: &str,
+    opts: &ExecOpts,
+    sessions: &SessionRegistry,
+    init_sql: Option<String>,
+    decode: DecodeFn<DB>,
+    affected_of: AffectedFn<DB>,
+) -> Result<QueryResult, AppError>
+where
+    DB: Database,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    for<'q> DB::Arguments<'q>: IntoArguments<'q, DB>,
+{
+    let started = Instant::now();
+    let stmts = split_statements(script, dialect);
+    if stmts.is_empty() {
+        return Ok(empty_result(started, vec!["empty script".into()]));
+    }
+
+    // Non-row-returning statements execute as plain `&str` queries — sqlx
+    // sends those over the TEXT protocol (no prepare), which matters for
+    // MySQL: USE/LOCK TABLES/RENAME are rejected by the prepared protocol
+    // (error 1295 ER_UNSUPPORTED_PS).
+    let mut conn = pool.acquire().await?;
+    if let Some(init) = &init_sql {
+        (&mut *conn).execute(init.as_str()).await?;
+    }
+
+    let mut messages = Vec::new();
+    let mut total_affected = 0u64;
+    let mut prior_results: Vec<StaticResult> = Vec::new();
+    let batch = opts.batch_size.max(1);
+    let (head, last) = stmts.split_at(stmts.len() - 1);
+    for (i, stmt) in head.iter().enumerate() {
+        if returns_rows(stmt) {
+            // Row-returning intermediate statement: materialize eagerly (capped
+            // at `batch`). The full stream is drained so the connection stays
+            // usable for the next statement.
+            let sr = collect_static(&mut conn, stmt, batch, decode, affected_of).await?;
+            total_affected += sr.affected;
+            messages.push(format!(
+                "statement {}: {} row(s){}",
+                i + 1,
+                sr.rows.len(),
+                if sr.truncated { " (truncated)" } else { "" }
+            ));
+            prior_results.push(sr);
+        } else {
+            let res = (&mut *conn).execute(stmt.as_str()).await?;
+            let n = affected_of(&res);
+            total_affected += n;
+            messages.push(format!("statement {}: {} row(s) affected", i + 1, n));
+        }
+    }
+
+    let last_sql = last[0].clone();
+    if !returns_rows(&last_sql) {
+        let res = (&mut *conn).execute(last_sql.as_str()).await?;
+        let n = affected_of(&res);
+        total_affected += n;
+        if stmts.len() > 1 {
+            messages.push(format!("statement {}: {} row(s) affected", stmts.len(), n));
+        } else {
+            messages.push(format!("{n} row(s) affected"));
+        }
+        let mut r = empty_result(started, messages);
+        r.affected_rows = total_affected;
+        r.prior_results = prior_results;
+        return Ok(r);
+    }
+
+    // Stream the final statement. The pooled connection moves into the task;
+    // rows flow through a bounded channel so memory stays at ~one batch.
+    let (tx, rx) = row_channel(batch);
+    type Meta = Result<(Vec<ColumnMeta>, u64), AppError>;
+    let (meta_tx, meta_rx) = oneshot::channel::<Meta>();
+
+    // Row decoding runs in this spawned task, which does not inherit the
+    // caller's task-local; carry the full-fidelity flag across explicitly.
+    let full_values = crate::core::value::full_values_enabled();
+    let producer = tokio::spawn(crate::core::value::full_values_scope(full_values, async move {
+        let mut conn = conn;
+        let mut stream = sqlx::query(&last_sql).fetch_many(&mut *conn);
+        let mut meta_tx = Some(meta_tx);
+        let mut affected = 0u64;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(Either::Left(done)) => affected += affected_of(&done),
+                Ok(Either::Right(row)) => {
+                    if let Some(m) = meta_tx.take() {
+                        let cols = row
+                            .columns()
+                            .iter()
+                            .map(|c| ColumnMeta {
+                                name: c.name().to_string(),
+                                type_name: c.type_info().name().to_string(),
+                            })
+                            .collect();
+                        let _ = m.send(Ok((cols, affected)));
+                    }
+                    match decode(&row) {
+                        Ok(values) => {
+                            if tx.send(Ok(values)).await.is_err() {
+                                return; // consumer closed the session
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e)).await;
+                            return;
+                        }
+                    }
+                }
+                Err(e) => {
+                    let err = AppError::from(e);
+                    match meta_tx.take() {
+                        Some(m) => {
+                            let _ = m.send(Err(err));
+                        }
+                        None => {
+                            let _ = tx.send(Err(err)).await;
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        // Stream ended without any row (empty result or non-SELECT).
+        if let Some(m) = meta_tx.take() {
+            let _ = m.send(Ok((Vec::new(), affected)));
+        }
+    }));
+
+    let (columns, last_affected) = match meta_rx.await {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err(AppError::Internal("query task terminated unexpectedly".into())),
+    };
+    total_affected += last_affected;
+
+    let sid = sessions.register(rx, producer);
+    let page = sessions.fetch(&sid, batch).await?;
+    let session_id = if page.has_more { Some(sid) } else { None };
+
+    Ok(QueryResult {
+        session_id,
+        columns,
+        rows: page.rows,
+        has_more: page.has_more,
+        affected_rows: total_affected,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        messages,
+        prior_results,
+    })
+}
+
+/// Eagerly run one row-returning statement, keeping at most `cap` rows. The
+/// stream is fully drained so the shared connection is ready for the next one.
+#[allow(deprecated)]
+async fn collect_static<DB>(
+    conn: &mut DB::Connection,
+    sql: &str,
+    cap: usize,
+    decode: DecodeFn<DB>,
+    affected_of: AffectedFn<DB>,
+) -> Result<StaticResult, AppError>
+where
+    DB: Database,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    for<'q> DB::Arguments<'q>: IntoArguments<'q, DB>,
+{
+    let mut stream = sqlx::query(sql).fetch_many(&mut *conn);
+    let mut columns: Vec<ColumnMeta> = Vec::new();
+    let mut rows: Vec<Vec<DbValue>> = Vec::new();
+    let mut affected = 0u64;
+    let mut total = 0usize;
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(Either::Left(done)) => affected += affected_of(&done),
+            Ok(Either::Right(row)) => {
+                if columns.is_empty() {
+                    columns = row
+                        .columns()
+                        .iter()
+                        .map(|c| ColumnMeta {
+                            name: c.name().to_string(),
+                            type_name: c.type_info().name().to_string(),
+                        })
+                        .collect();
+                }
+                total += 1;
+                if rows.len() < cap {
+                    rows.push(decode(&row)?);
+                }
+            }
+            Err(e) => return Err(AppError::from(e)),
+        }
+    }
+    Ok(StaticResult {
+        statement: sql.to_string(),
+        columns,
+        rows,
+        affected,
+        truncated: total > cap,
+    })
+}
+
+/// Run one query and materialize ALL rows (no cursor) — for small admin
+/// queries like process lists and server variables.
+pub async fn fetch_all_static<DB>(
+    pool: &Pool<DB>,
+    sql: &str,
+    decode: DecodeFn<DB>,
+    affected_of: AffectedFn<DB>,
+) -> Result<QueryResult, AppError>
+where
+    DB: Database,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    for<'q> DB::Arguments<'q>: IntoArguments<'q, DB>,
+{
+    let started = Instant::now();
+    let mut conn = pool.acquire().await?;
+    let sr = collect_static(&mut conn, sql, usize::MAX, decode, affected_of).await?;
+    Ok(QueryResult {
+        session_id: None,
+        columns: sr.columns,
+        rows: sr.rows,
+        has_more: false,
+        affected_rows: sr.affected,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        messages: Vec::new(),
+        prior_results: Vec::new(),
+    })
+}
+
+/// Run a profile's per-connection setup on a freshly opened pool connection
+/// (sqlx `after_connect`). A failing startup statement or a timeout the
+/// server cannot set fails the connection with a message saying which, so a
+/// misconfigured profile never looks connected while ignoring its settings.
+pub async fn apply_session_setup<DB>(
+    conn: &mut DB::Connection,
+    setup: &crate::core::admin::SessionSetup,
+) -> Result<(), sqlx::Error>
+where
+    DB: Database,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+{
+    let fail = |msg: String| sqlx::Error::Configuration(msg.into());
+    for (i, stmt) in setup.statements.iter().enumerate() {
+        if let Err(e) = (&mut *conn).execute(stmt.as_str()).await {
+            let head: String = stmt.chars().take(60).collect();
+            return Err(fail(format!("connection setup statement {} ({head}): {e}", i + 1)));
+        }
+    }
+    if !setup.timeout.is_empty() {
+        let mut last_err = None;
+        for stmt in &setup.timeout {
+            match (&mut *conn).execute(stmt.as_str()).await {
+                Ok(_) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if let Some(e) = last_err {
+            return Err(fail(format!(
+                "the server does not accept a query timeout ({e}); set it to 0 in the connection settings"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Run the setup once on a standalone connection before the pool is built.
+/// sqlx retries a connection that fails in `after_connect` until the acquire
+/// timeout and then reports only "pool timed out", so without this a typo in
+/// the startup script would look like an unreachable server.
+pub async fn preflight_session_setup<DB>(
+    opts: &<DB::Connection as sqlx::Connection>::Options,
+    setup: &crate::core::admin::SessionSetup,
+) -> Result<(), AppError>
+where
+    DB: Database,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+{
+    use sqlx::{ConnectOptions as _, Connection as _};
+    if setup.is_empty() {
+        return Ok(());
+    }
+    let mut conn: DB::Connection =
+        opts.connect().await.map_err(|e| AppError::Driver(e.to_string()))?;
+    let res = apply_session_setup::<DB>(&mut conn, setup).await;
+    let _ = conn.close().await;
+    res.map_err(|e| AppError::Driver(e.to_string()))
+}
+
+/// `Connection::run_statements` for the SQL drivers: one connection taken
+/// out of the pool for the script and closed at the end (a cancelled job drops
+/// it, which closes it too), so `SET`/`PRAGMA`/open transactions never reach
+/// other work.
+pub async fn run_statements_isolated<DB>(
+    pool: &Pool<DB>,
+    statements: &[String],
+    stop_on_error: bool,
+    progress: &(dyn Fn(u64) + Send + Sync),
+) -> Result<crate::core::driver::ScriptOutcome, AppError>
+where
+    DB: Database,
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+{
+    use sqlx::Connection as _;
+    let mut conn = pool.acquire().await?.detach();
+    let mut out = crate::core::driver::ScriptOutcome::default();
+    let mut stopped: Option<String> = None;
+    for (i, stmt) in statements.iter().enumerate() {
+        if stmt.trim().is_empty() {
+            continue;
+        }
+        match (&mut conn).execute(stmt.as_str()).await {
+            Ok(_) => {
+                out.done += 1;
+                progress(out.done);
+            }
+            Err(e) => {
+                out.failed += 1;
+                let msg = format!("statement {}: {e}", i + 1);
+                if out.first_error.is_none() {
+                    out.first_error = Some(msg.clone());
+                }
+                if stop_on_error {
+                    stopped = Some(msg);
+                    break;
+                }
+            }
+        }
+    }
+    if stopped.is_some() {
+        // Leave nothing half-applied behind an explicit BEGIN in the script.
+        let _ = (&mut conn).execute("ROLLBACK").await;
+    }
+    let _ = conn.close().await;
+    match stopped {
+        Some(msg) => Err(AppError::Query(msg)),
+        None => Ok(out),
+    }
+}
+
+fn empty_result(started: Instant, messages: Vec<String>) -> QueryResult {
+    QueryResult {
+        session_id: None,
+        columns: Vec::new(),
+        rows: Vec::new(),
+        has_more: false,
+        affected_rows: 0,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        messages,
+        prior_results: Vec::new(),
+    }
+}
