@@ -17,7 +17,7 @@ const KEYS = [
   "dbc.plugins.disabled",
 ] as const;
 
-/** Settings fields that never travel: personal credentials. */
+/** Fields where older versions kept API keys, until `aiKeys.ts` has moved them. */
 const PRIVATE_SETTINGS = ["aiApiKey", "geminiApiKey"] as const;
 
 export interface WorkspaceBundle {
@@ -69,7 +69,7 @@ export interface ImportSummary {
  * in place — the caller reloads the window, which is both simpler and safer
  * than trying to re-hydrate a dozen zustand stores mid-session.
  *
- * `keepSettings` leaves local preferences (theme, batch size, AI keys) alone
+ * `keepSettings` leaves local preferences (theme, batch size) alone
  * and restores only the tabs/favorites/snippets side of the workspace.
  */
 export function importWorkspace(text: string, keepSettings: boolean): ImportSummary {
@@ -103,6 +103,7 @@ export function importWorkspace(text: string, keepSettings: boolean): ImportSumm
       const local = (readKey(key) as Record<string, unknown> | undefined) ?? {};
       const merged = { ...(value as Record<string, unknown>) };
       for (const field of PRIVATE_SETTINGS) {
+        delete merged[field];
         if (local[field]) merged[field] = local[field];
       }
       localStorage.setItem(key, JSON.stringify(merged));

@@ -47,4 +47,14 @@ impl AppState {
             .map(|e| e.value().driver.clone())
             .ok_or_else(|| crate::error::AppError::NotConnected(profile_id.to_string()))
     }
+
+    /// `connection` for a job that writes, so a read-only profile is refused
+    /// before the job starts rather than halfway.
+    pub fn writable(&self, profile_id: &str) -> Result<Arc<dyn Connection>, crate::error::AppError> {
+        let conn = self.connection(profile_id)?;
+        if conn.capabilities().read_only {
+            return Err(crate::error::AppError::ReadOnly("nothing can be written to it".into()));
+        }
+        Ok(conn)
+    }
 }

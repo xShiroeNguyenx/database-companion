@@ -8,7 +8,9 @@ import {
   loadSnippets,
   type Snippet,
 } from "../../lib/snippets";
-import { useConnections } from "../../stores/connections";
+import { guardInput } from "../../stores/guard";
+import { refreshTx, releaseTx, useTransactions } from "../../stores/transactions";
+import { useConnections, useReadOnly } from "../../stores/connections";
 import { pluginSnippets, usePlugins } from "../../stores/plugins";
 import { findParams } from "../../lib/queryParams";
 import { editCount, useResults } from "../../stores/results";
@@ -19,6 +21,7 @@ import { AiAssistant } from "../editor/AiAssistant";
 import { SqlEditor, type SqlEditorHandle } from "../editor/SqlEditor";
 import { StopButton } from "../StopButton";
 import { ParamsDialog } from "./ParamsDialog";
+import { TransactionBar } from "./TransactionBar";
 import { QueryResults } from "./QueryResults";
 import { useEditableResult } from "./useEditableResult";
 import { btnPrimary, btn, Modal, inputCls } from "../ui";
@@ -43,6 +46,15 @@ export function QueryTab({ tab }: { tab: Tab }) {
   const [snippetDraft, setSnippetDraft] = useState<{ name: string; sql: string } | null>(null);
 
   const sqlText = tab.payload.sql ?? "";
+  const manual = !!tab.payload.manualCommit;
+  const readOnly = useReadOnly(tab.profileId);
+  const tx = useTransactions((s) => s.byTab[tab.id]);
+  const pending = tx?.open ? tx.changes : 0;
+
+  // After a reload the backend may still hold this tab's transaction.
+  useEffect(() => {
+    if (manual && tab.profileId) void refreshTx(tab.id, tab.profileId);
+  }, [manual, tab.id, tab.profileId]);
   const runKeys = useKeyHint("run");
   const runCurrentKeys = useKeyHint("runCurrent");
   const formatKeys = useKeyHint("format");
@@ -81,28 +93,40 @@ export function QueryTab({ tab }: { tab: Tab }) {
         const result = await ipc.executeQuery(
           tab.profileId,
           { kind: "Sql", text },
-          { namespace: tab.payload.namespace ?? null, batch_size: useSettings.getState().batchSize, query_id, stop_on_error: useSettings.getState().stopOnError },
+          { namespace: tab.payload.namespace ?? null, batch_size: useSettings.getState().batchSize, query_id, stop_on_error: useSettings.getState().stopOnError, tx_id: manual ? tab.id : undefined },
         );
         setResult(tab.id, result);
-        void resolveEditable(text, result);
+        // Row edits go through another connection, which would wait for this one.
+        if (!manual) void resolveEditable(text, result);
         return true;
       } catch (e) {
         setFailure(tab.id, e);
       } finally {
+        if (manual) await refreshTx(tab.id, tab.profileId);
         setRunning(false);
       }
     },
-    [tab.id, tab.profileId, tab.payload.namespace, running, setLoading, setResult, setFailure, resolveEditable],
+    [tab.id, tab.profileId, tab.payload.namespace, manual, running, setLoading, setResult, setFailure, resolveEditable],
   );
 
   const run = useCallback(
     async (text: string) => {
       if (running) return;
       const edits = useResults.getState().byTab[tab.id]?.edits;
-      if (edits && editCount(edits) > 0 && !confirmAction("Changes to the rows below are not saved. Run anyway and lose them?")) return;
-      withParams(text, (sql) => void execute(sql).then((ok) => ok && setLastSql(sql)));
+      if (edits && editCount(edits) > 0 && !(await confirmAction("Changes to the rows below are not saved. Run anyway and lose them?"))) return;
+      const go = async (sql: string) => {
+        if (!tab.profileId || !sql.trim()) return;
+        try {
+          if (!(await guardInput(tab.profileId, { kind: "Sql", text: sql }, tab.payload.namespace))) return;
+        } catch (e) {
+          setFailure(tab.id, e);
+          return;
+        }
+        if (await execute(sql)) setLastSql(sql);
+      };
+      withParams(text, (sql) => void go(sql));
     },
-    [tab.id, running, withParams, execute],
+    [tab.id, tab.profileId, tab.payload.namespace, running, withParams, execute, setFailure],
   );
 
   const saveToFile = useCallback(async () => {
@@ -202,6 +226,26 @@ export function QueryTab({ tab }: { tab: Tab }) {
             <>
               <div className="fixed inset-0 z-40" onMouseDown={() => setShowOptions(false)} />
               <div className="absolute left-0 top-full z-50 mt-1 w-72 rounded border border-zinc-700 bg-zinc-900 p-2 text-xs text-zinc-200 shadow-2xl">
+                <label className="flex cursor-pointer items-start gap-2 rounded p-1 hover:bg-zinc-800">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={manual}
+                    disabled={running || pending > 0}
+                    onChange={(e) => {
+                      update(tab.id, { manualCommit: e.target.checked });
+                      if (!e.target.checked) releaseTx(tab.id);
+                    }}
+                  />
+                  <span>
+                    Manual commit (this tab)
+                    <span className="block text-[11px] text-zinc-500">
+                      {pending > 0
+                        ? "Commit or roll back before turning this off."
+                        : "Nothing is saved until you press Commit. Scripts stop at the first error."}
+                    </span>
+                  </span>
+                </label>
                 <label className="flex cursor-pointer items-start gap-2 rounded p-1 hover:bg-zinc-800">
                   <input
                     type="checkbox"
@@ -342,7 +386,7 @@ export function QueryTab({ tab }: { tab: Tab }) {
         >
           Open .sql…
         </button>
-        <button className={btn} onClick={() => setShowExport(true)} disabled={!lastSql}>
+        <button className={btn} onClick={() => setShowExport(true)} disabled={!lastSql || manual} title={manual ? "An export runs outside this tab's transaction: turn Manual commit off first" : undefined}>
           Export…
         </button>
         <span className="ml-auto text-[11px] text-zinc-600">
@@ -351,6 +395,7 @@ export function QueryTab({ tab }: { tab: Tab }) {
           {tab.payload.namespace?.schema ? ` · ${tab.payload.namespace.schema}` : ""})
         </span>
       </div>
+      {manual && <TransactionBar tabId={tab.id} profileId={profile.id} running={running} />}
       <Group orientation="vertical" className="min-h-0 flex-1">
         <Panel id="editor" defaultSize="40%" minSize="80px">
           <SqlEditor
@@ -369,7 +414,11 @@ export function QueryTab({ tab }: { tab: Tab }) {
             tabId={tab.id}
             editing={{
               profileId: profile.id,
-              target: editTarget,
+              target: readOnly
+                ? { reason: "the connection is read-only" }
+                : manual
+                  ? { reason: "this tab commits manually; change rows with SQL" }
+                  : editTarget,
               reload: async (sql) => {
                 await execute(sql);
               },

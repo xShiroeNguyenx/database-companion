@@ -11,6 +11,7 @@ use crate::core::query::{
     IndexInfo, Namespace, NamespacePath, QueryInput, QueryResult, RowChange, TableDef,
 };
 use crate::core::session::SessionRegistry;
+use crate::core::transaction::{TxAction, TxPool, TxState};
 use crate::core::value::DbValue;
 use crate::error::AppError;
 
@@ -23,6 +24,7 @@ use super::sql_exec::{apply_session_setup, preflight_session_setup, fetch_all_st
 
 pub struct PostgresDriver {
     pool: PgPool,
+    txs: TxPool<sqlx::Postgres>,
     /// For the extra connection that stops a query (see `cancel_backend`).
     opts: PgConnectOptions,
 }
@@ -83,7 +85,7 @@ impl PostgresDriver {
             .connect_with(opts.clone())
             .await
             .map_err(|e| AppError::Driver(e.to_string()))?;
-        Ok(Self { pool, opts })
+        Ok(Self { pool, txs: TxPool::new(Dialect::Postgres), opts })
     }
 
     fn q(ident: &str) -> String {
@@ -594,6 +596,7 @@ impl Connection for PostgresDriver {
                     .map(|s| format!("SET search_path TO {}", Self::q(s)));
                 run_script(
                     &self.pool,
+                    &self.txs,
                     Dialect::Postgres,
                     &text,
                     &opts,
@@ -606,6 +609,15 @@ impl Connection for PostgresDriver {
             }
             _ => Err(AppError::Unsupported("only SQL on PostgreSQL".into())),
         }
+    }
+
+    async fn transaction(
+        &self,
+        id: &str,
+        action: TxAction,
+        sessions: &SessionRegistry,
+    ) -> Result<TxState, AppError> {
+        self.txs.act(id, action, sessions).await
     }
 
     /// PG is strict about bound parameter types (a TEXT param cannot fill a
@@ -909,6 +921,7 @@ impl Connection for PostgresDriver {
     }
 
     async fn close(&self) {
+        self.txs.clear();
         self.pool.close().await;
     }
 }

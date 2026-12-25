@@ -6,6 +6,33 @@ Mọi thay đổi đáng chú ý của Database Companion được ghi lại ở
 
 ---
 
+## [1.6.0] — 2026-12-25
+
+Làm việc với production an toàn hơn: kết nối chỉ đọc, nhãn môi trường, hỏi lại trước câu lệnh nguy hiểm và commit thủ công.
+
+### Thêm mới
+- **Kết nối chỉ đọc** — tuỳ chọn trong phần cài đặt kết nối, từ chối mọi thao tác ghi: trình soạn SQL, lưới, designer, import, restore, sync, MongoDB và Redis. MySQL/MariaDB, PostgreSQL và SQLite còn được yêu cầu tự từ chối ghi. Không gọi được procedure, vì procedure có thể sửa dữ liệu. Tính năng này chặn thao tác nhầm; muốn khoá thật thì dùng tài khoản không có quyền ghi.
+- **Nhãn môi trường** — đánh dấu kết nối là Production, Staging hoặc Development. Nhãn hiện trên cây, trên tab và ở thanh trạng thái.
+- **Gõ tên để xác nhận trên production** — DROP, TRUNCATE, `ALTER … DROP`, UPDATE/DELETE thiếu WHERE, chạy file SQL và các lệnh Redis như `FLUSHALL` đều yêu cầu gõ tên database trước khi chạy.
+- **Cảnh báo UPDATE và DELETE thiếu WHERE** trên mọi kết nối.
+- **Commit thủ công** — tuỳ chọn riêng của từng tab truy vấn (*Options → Manual commit*). Các lần chạy nằm chung một transaction cho tới khi bấm *Commit* hoặc *Rollback*; đóng tab, ngắt kết nối hay thoát app đều hỏi trước. MySQL tự commit quanh các câu như CREATE và DROP, và tab sẽ báo khi việc đó xảy ra.
+- **So sánh query plan** — trong trình xem plan, nút *Keep to compare* giữ lại một plan. Thêm index hoặc sửa truy vấn rồi chạy lại, hai plan sẽ đặt cạnh nhau: bước nào đổi, giờ dùng index nào, chi phí và thời gian thay đổi ra sao.
+
+### Thay đổi
+- **Key AI được chuyển vào kho bí mật** của hệ điều hành, cùng chỗ với mật khẩu. Trước đây key nằm trong cài đặt cục bộ của app mà không mã hoá. Key đang có tự chuyển ở lần mở đầu tiên; app không hiện lại key đã lưu, chỉ cho thay hoặc xoá.
+- Lưu kết nối với cài đặt chỉ đọc khác trước sẽ ngắt kết nối đó, để kết nối đang mở không chạy tiếp ở chế độ cũ.
+
+### Sửa lỗi
+- **`BEGIN` thiếu `COMMIT` trong tab truy vấn bị giữ mở trên connection dùng chung**, có thể chặn hoặc nuốt mất các thay đổi sau đó ở bất kỳ đâu trong app. Giờ nó được rollback khi chạy xong, kèm thông báo.
+- **Câu hỏi xác nhận trước khi xoá, bỏ thay đổi hay đóng tab chưa bao giờ hiện ra**, và thao tác được thực hiện ngay, ví dụ khi xoá kết nối hoặc xoá lịch sử. Giờ ứng dụng hỏi bằng hộp thoại của chính nó và chờ câu trả lời.
+- **Lỗi có thể bị che sau một câu INSERT, UPDATE hay DELETE thành công**: khi lần chạy tiếp theo trong tab bị lỗi, *Messages* vẫn hiện kết quả thành công của lần trước. Giờ lỗi được hiện lên đầu.
+- **Trình xem plan bỏ sót bước**: trên MariaDB chỉ hiện bảng cuối của phép join và không có subquery, trên MySQL 8 khi dùng ANALYZE thì mất mọi bước lọc và phần lớn bước tra index. Chi phí của MySQL cũng không hiện.
+- **ANALYZE trong trình xem plan bị lỗi trên MariaDB**, vì MariaDB dùng lệnh riêng.
+- Khi dùng ANALYZE, các thanh trong trình xem plan giờ thể hiện thời gian đo được như mô tả, không phải chi phí ước tính.
+- Giao diện sáng: chữ màu vàng, xanh lá và xanh dương quá nhạt, khó đọc.
+
+---
+
 ## [1.5.1] — 2026-12-24
 
 Truy vấn chạy lại được trên các server tương thích MySQL mà bản v1.3.0 đến v1.5.0 không đọc được.

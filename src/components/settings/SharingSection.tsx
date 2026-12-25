@@ -67,9 +67,9 @@ export function SharingSection() {
       const source = await openFile({ filters: [{ name: "Workspace", extensions: ["json"] }] });
       if (typeof source !== "string") return;
       if (
-        !confirmAction(
+        !(await confirmAction(
           "Importing a workspace replaces your open tabs, favorites, snippets, schedules and dashboards, then reloads the window.\n\nContinue?",
-        )
+        ))
       ) {
         return;
       }

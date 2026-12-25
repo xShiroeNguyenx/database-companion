@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ipc } from "../../lib/ipc";
+import { guardInput } from "../../stores/guard";
 import { confirmAction } from "../../stores/settings";
 import type { Tab } from "../../stores/tabs";
 import type { KeyEntry, QueryResult } from "../../types/db";
@@ -108,6 +109,7 @@ export function RedisTab({ tab }: { tab: Tab }) {
     const parts = console_.trim().split(/\s+/);
     if (parts.length === 0 || !parts[0]) return;
     try {
+      if (!(await guardInput(profileId, { kind: "RedisCmd", parts }, ns))) return;
       const r = await ipc.executeQuery(
         profileId,
         { kind: "RedisCmd", parts },
@@ -199,8 +201,8 @@ export function RedisTab({ tab }: { tab: Tab }) {
                 </button>
                 <button
                   className={btnDanger}
-                  onClick={() => {
-                    if (confirmAction(`DEL ${selected.key}?`)) {
+                  onClick={async () => {
+                    if (await confirmAction(`DEL ${selected.key}?`)) {
                       void runCmd(["DEL", selected.key], false).then(() => {
                         setSelected(null);
                         setValue(null);

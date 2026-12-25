@@ -18,8 +18,9 @@ body {
  * (backgrounds at 900/950, text at 200/300, borders at 800) plus a `red`
  * ramp for danger/error surfaces. Tailwind v4 compiles every colour utility
  * to `var(--color-<name>-<n>)`, so we produce a light theme by *inverting*
- * those two ramps here — no per-component changes needed. `sky` (accent) and
- * the small `amber`/`emerald` highlight accents are intentionally left as-is.
+ * those two ramps here — no per-component changes needed. Of `sky`, `amber`
+ * and `emerald` only the text and the dark surface shades change; the middle
+ * ones are buttons and marks that carry white text in both themes.
  */
 :root[data-theme="light"] {
   color-scheme: light;
@@ -49,4 +50,19 @@ body {
   --color-red-800: #fecaca;
   --color-red-900: #fee2e2;
   --color-red-950: #fef2f2;
+
+  /* accents — readable as text on white, pale as surfaces */
+  --color-sky-200: #075985;
+  --color-sky-300: #0369a1;
+  --color-sky-400: #0284c7;
+  --color-sky-950: #e0f2fe;
+  --color-amber-200: #92400e;
+  --color-amber-300: #92400e;
+  --color-amber-400: #b45309;
+  --color-amber-900: #fcd34d;
+  --color-amber-950: #fef3c7;
+  --color-emerald-300: #065f46;
+  --color-emerald-400: #047857;
+  --color-emerald-800: #6ee7b7;
+  --color-emerald-950: #d1fae5;
 }

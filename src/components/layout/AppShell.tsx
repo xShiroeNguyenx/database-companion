@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ipc } from "../../lib/ipc";
 import { comboOf, keysOf, type ShortcutId } from "../../lib/shortcuts";
 import { pingDue, pingIntervalMs } from "../../lib/connAdmin";
@@ -11,6 +12,7 @@ import { useSettings } from "../../stores/settings";
 import { openQueryTab, useTabs, type Tab } from "../../stores/tabs";
 import { useTree } from "../../stores/tree";
 import { errorMessage, type ConnectionProfile } from "../../types/db";
+import { EnvBadge } from "../EnvBadge";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { btnPrimary, inputCls } from "../ui";
 import { CommandPalette } from "../command/CommandPalette";
@@ -32,6 +34,10 @@ import { SyncTab } from "../tabs/SyncTab";
 import { UsersTab } from "../tabs/UsersTab";
 import { OverviewTab } from "../tabs/OverviewTab";
 import { SearchTab } from "../tabs/SearchTab";
+import { confirmQuit, useTransactions } from "../../stores/transactions";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { GuardDialog } from "../GuardDialog";
+import { useAiKeys } from "../../stores/aiKeys";
 import { useSqlLog } from "../../stores/sqlLog";
 import { SqlLogPanel } from "./SqlLogPanel";
 import { StatusBar } from "./StatusBar";
@@ -74,6 +80,7 @@ function ReconnectGate({ profile }: { profile: ConnectionProfile }) {
       <div className="flex items-center gap-2 text-sm text-zinc-300">
         <span className="size-2 rounded-full" style={{ backgroundColor: profile.color || "#64748b" }} />
         {profile.name} is not connected
+        <EnvBadge profile={profile} />
       </div>
       {needPw ? (
         <div className="flex items-center gap-2">
@@ -307,6 +314,18 @@ export function AppShell() {
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => void useAiKeys.getState().init(), []);
+
+  // Only while something would be lost: a listener makes closing wait for it.
+  const uncommitted = useTransactions((s) => Object.values(s.byTab).some((t) => t.open && t.changes > 0));
+  useEffect(() => {
+    if (!uncommitted) return;
+    const listening = getCurrentWindow().onCloseRequested(async (e) => {
+      if (!(await confirmQuit())) e.preventDefault();
+    });
+    return () => void listening.then((stop) => stop());
+  }, [uncommitted]);
+
   return (
     <div className="flex h-full flex-col bg-zinc-900 text-zinc-200">
       <TabBar />
@@ -343,6 +362,8 @@ export function AppShell() {
       <ConnectionDialog key={`${dialogOpen}-${editing?.id ?? "new"}`} />
       {showPalette && <CommandPalette onClose={() => setShowPalette(false)} />}
       {schedulesOpen && <SchedulesDialog onClose={() => setSchedulesOpen(false)} />}
+      <GuardDialog />
+      <ConfirmDialog />
     </div>
   );
 }

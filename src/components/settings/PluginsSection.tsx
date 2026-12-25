@@ -136,8 +136,8 @@ export function PluginsSection() {
                   <button
                     className="ml-auto px-1 text-xs text-zinc-600 hover:text-red-400"
                     title="Remove plugin"
-                    onClick={() => {
-                      if (confirmAction(`Delete plugin "${p.name}" from disk?`)) {
+                    onClick={async () => {
+                      if (await confirmAction(`Delete plugin "${p.name}" from disk?`)) {
                         void guard(() => remove(p.id));
                       }
                     }}

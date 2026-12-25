@@ -111,8 +111,8 @@ export function CompareTab({ tab }: { tab: Tab }) {
 
   const apply = async () => {
     if (!dst.profileId || !script.trim()) return;
-    if (!confirmAction(`Apply the sync to "${profiles.find((p) => p.id === dst.profileId)?.name}" · ${dst.table}?`)) return;
-    if (!confirmAction(`Confirm again — this INSERTs/UPDATEs/DELETEs rows on the target.`)) return;
+    if (!(await confirmAction(`Apply the sync to "${profiles.find((p) => p.id === dst.profileId)?.name}" · ${dst.table}?`))) return;
+    if (!(await confirmAction(`Confirm again — this INSERTs/UPDATEs/DELETEs rows on the target.`))) return;
     setBusy(true);
     setError(null);
     try {

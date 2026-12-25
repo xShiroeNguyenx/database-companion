@@ -3,15 +3,19 @@
 //! / `SET search_path` stick); the final row-returning statement is streamed
 //! through a `SessionRegistry` channel for pagination.
 
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::Instant;
 
 use futures::StreamExt;
+use sqlx::pool::PoolConnection;
 use sqlx::{Column, Database, Either, Executor, IntoArguments, Pool, Row, TypeInfo};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, OwnedMutexGuard};
 
 use crate::core::query::{ColumnMeta, ExecOpts, QueryResult, StatementError, StaticResult};
 use crate::core::session::{row_channel, CancelTarget, QueryToken, SessionRegistry};
+use crate::core::sql_guard::script_transactions;
+use crate::core::transaction::{control_statement, TxPool};
 use crate::core::value::DbValue;
 use crate::error::AppError;
 
@@ -109,6 +113,48 @@ impl Failures {
     }
 }
 
+/// The connection a script runs on.
+enum Held<DB: Database> {
+    Pooled(PoolConnection<DB>),
+    /// For a script that opens a transaction: closed at the end, so one left
+    /// open cannot reach whoever gets the pooled connection next.
+    Own(DB::Connection),
+    /// The one of a manual transaction.
+    Tx(OwnedMutexGuard<DB::Connection>),
+}
+
+impl<DB: Database> Deref for Held<DB> {
+    type Target = DB::Connection;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Held::Pooled(c) => c,
+            Held::Own(c) => c,
+            Held::Tx(c) => c,
+        }
+    }
+}
+
+impl<DB: Database> DerefMut for Held<DB> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Held::Pooled(c) => c,
+            Held::Own(c) => c,
+            Held::Tx(c) => c,
+        }
+    }
+}
+
+impl<DB: Database> Held<DB> {
+    async fn finish(self) {
+        if let Held::Own(c) = self {
+            let _ = sqlx::Connection::close(c).await;
+        }
+    }
+}
+
+const LEFT_OPEN: &str = "the script left a transaction open, so it was rolled back; \
+    turn on Manual commit to keep one open between runs";
+
 pub type DecodeFn<DB> = fn(&<DB as Database>::Row) -> Result<Vec<DbValue>, AppError>;
 pub type AffectedFn<DB> = fn(&<DB as Database>::QueryResult) -> u64;
 
@@ -116,6 +162,7 @@ pub type AffectedFn<DB> = fn(&<DB as Database>::QueryResult) -> u64;
 #[allow(clippy::too_many_arguments)]
 pub async fn run_script<DB>(
     pool: &Pool<DB>,
+    txs: &TxPool<DB>,
     dialect: Dialect,
     script: &str,
     opts: &ExecOpts,
@@ -130,8 +177,15 @@ where
     for<'q> DB::Arguments<'q>: IntoArguments<'q, DB>,
 {
     let _disarm = Disarm(opts.token.clone());
+    let stmts = split_statements(script, dialect);
+    if let Some(e) = opts.tx_id.as_ref().and_then(|_| control_statement(&stmts, dialect)) {
+        return Err(e);
+    }
     let res =
-        run_script_inner(pool, dialect, script, opts, sessions, init_sql, decode, affected_of).await;
+        run_script_inner(pool, txs, dialect, stmts, opts, sessions, init_sql, decode, affected_of).await;
+    if let (Some(id), Err(e)) = (&opts.tx_id, &res) {
+        txs.failed(id, e);
+    }
     match (&opts.token, res) {
         // Each server words an interrupted statement differently.
         (Some(t), Err(_)) if t.is_cancelled() => Err(AppError::Cancelled),
@@ -143,8 +197,9 @@ where
 #[allow(clippy::too_many_arguments)]
 async fn run_script_inner<DB>(
     pool: &Pool<DB>,
+    txs: &TxPool<DB>,
     dialect: Dialect,
-    script: &str,
+    stmts: Vec<String>,
     opts: &ExecOpts,
     sessions: &SessionRegistry,
     init_sql: Option<String>,
@@ -157,7 +212,6 @@ where
     for<'q> DB::Arguments<'q>: IntoArguments<'q, DB>,
 {
     let started = Instant::now();
-    let stmts = split_statements(script, dialect);
     if stmts.is_empty() {
         return Ok(empty_result(started, vec!["empty script".into()]));
     }
@@ -166,12 +220,19 @@ where
     // sends those over the TEXT protocol (no prepare), which matters for
     // MySQL: USE/LOCK TABLES/RENAME are rejected by the prepared protocol
     // (error 1295 ER_UNSUPPORTED_PS).
-    let mut conn = match &opts.token {
-        Some(t) => tokio::select! {
-            c = pool.acquire() => c?,
-            _ = t.wait() => return Err(AppError::Cancelled),
-        },
-        None => pool.acquire().await?,
+    let (opens, left_open) = script_transactions(&stmts, dialect);
+    let (manual, mut conn) = if let Some(id) = &opts.tx_id {
+        let (entry, guard) = txs.checkout(pool, id, sessions).await?;
+        (Some(entry), Held::<DB>::Tx(guard))
+    } else {
+        let c = match &opts.token {
+            Some(t) => tokio::select! {
+                c = pool.acquire() => c?,
+                _ = t.wait() => return Err(AppError::Cancelled),
+            },
+            None => pool.acquire().await?,
+        };
+        (None, if opens { Held::Own(c.detach()) } else { Held::Pooled(c) })
     };
     if let Some(t) = &opts.token {
         DB::arm(&mut conn, t).await?;
@@ -185,9 +246,10 @@ where
     let mut total_affected = 0u64;
     let mut prior_results: Vec<StaticResult> = Vec::new();
     let batch = opts.batch_size.max(1);
-    let mut failures = Failures { keep_going: !opts.stop_on_error && stmts.len() > 1, list: Vec::new() };
+    let mut failures = Failures { keep_going: !opts.stop_on_error && stmts.len() > 1 && manual.is_none(), list: Vec::new() };
     let (head, last) = stmts.split_at(stmts.len() - 1);
     for (i, stmt) in head.iter().enumerate() {
+        messages.extend(manual.as_ref().and_then(|t| t.before(stmt, dialect)));
         let failed = if returns_rows(stmt) {
             // Row-returning intermediate statement: materialize eagerly (capped
             // at `batch`). The full stream is drained so the connection stays
@@ -222,12 +284,14 @@ where
         if let Some(t) = &opts.token {
             t.check()?;
         }
-        if let Some(e) = failed {
-            failures.note(i + 1, stmt, e, &mut messages)?;
+        match failed {
+            Some(e) => failures.note(i + 1, stmt, e, &mut messages)?,
+            None => manual.iter().for_each(|t| t.after(stmt, dialect)),
         }
     }
 
     let last_sql = last[0].clone();
+    messages.extend(manual.as_ref().and_then(|t| t.before(&last_sql, dialect)));
     // What the script gives when its last statement has no rows to show.
     let without_rows = |messages, total_affected, prior_results, failures: Failures| {
         let mut r = empty_result(started, messages);
@@ -246,6 +310,7 @@ where
                 } else {
                     messages.push(format!("{n} row(s) affected"));
                 }
+                manual.iter().for_each(|t| t.after(&last_sql, dialect));
             }
             Err(e) => {
                 if let Some(t) = &opts.token {
@@ -254,7 +319,14 @@ where
                 failures.note(stmts.len(), &last_sql, e.into(), &mut messages)?;
             }
         }
+        if left_open && manual.is_none() {
+            messages.push(LEFT_OPEN.into());
+        }
+        conn.finish().await;
         return Ok(without_rows(messages, total_affected, prior_results, failures));
+    }
+    if left_open && manual.is_none() {
+        messages.push(LEFT_OPEN.into());
     }
 
     // Stream the final statement. The pooled connection moves into the task;
@@ -323,6 +395,10 @@ where
         Ok(Ok((columns, last_affected))) => {
             total_affected += last_affected;
             let sid = sessions.register(rx, producer);
+            if let Some(t) = &manual {
+                t.after(&last_sql, dialect);
+                t.set_cursor(sid.clone());
+            }
             sessions.fetch(&sid, batch).await.map(|page| (columns, sid, page))
         }
         Ok(Err(e)) => Err(e),

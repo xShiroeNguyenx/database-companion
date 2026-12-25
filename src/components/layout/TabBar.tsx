@@ -1,5 +1,8 @@
 import { useState } from "react";
 import { confirmAction, useKeyHint } from "../../stores/settings";
+import { useConnections } from "../../stores/connections";
+import { useTransactions } from "../../stores/transactions";
+import { EnvBadge } from "../EnvBadge";
 import { openQueryTab, useTabs, type Tab } from "../../stores/tabs";
 
 const KIND_ICONS: Record<string, string> = {
@@ -21,6 +24,25 @@ const KIND_ICONS: Record<string, string> = {
   overview: "📦",
 };
 
+/** Environment, read-only and uncommitted marks of a tab. */
+function TabMarks({ tab }: { tab: Tab }) {
+  const profile = useConnections((s) => s.profiles.find((p) => p.id === tab.profileId));
+  const pending = useTransactions((s) => {
+    const tx = s.byTab[tab.id];
+    return tx?.open ? tx.changes : 0;
+  });
+  return (
+    <>
+      {pending > 0 && (
+        <span className="text-amber-400" title={`${pending} statement(s) not committed yet`}>
+          ●
+        </span>
+      )}
+      {profile && <EnvBadge profile={profile} />}
+    </>
+  );
+}
+
 export function TabBar() {
   const { tabs, activeId, setActive, close, closeMany, rename, open } = useTabs();
   const [menu, setMenu] = useState<{ x: number; y: number; tab: Tab } | null>(null);
@@ -28,10 +50,10 @@ export function TabBar() {
   const newKeys = useKeyHint("newQuery");
   const closeKeys = useKeyHint("closeTab");
 
-  const closeAll = (list: Tab[]) => {
+  const closeAll = async (list: Tab[]) => {
     const ids = list.filter((t) => t.kind !== "welcome").map((t) => t.id);
     if (ids.length === 0) return;
-    if (ids.length > 1 && !confirmAction(`Close ${ids.length} tabs? Unsaved edits and query text in them are lost.`))
+    if (ids.length > 1 && !(await confirmAction(`Close ${ids.length} tabs? Unsaved edits and query text in them are lost.`)))
       return;
     closeMany(ids);
   };
@@ -45,10 +67,10 @@ export function TabBar() {
     ? [
         { label: "Rename…", off: menu.tab.kind === "welcome", run: () => setRenaming(menu.tab.id) },
         { label: `Close${closeKeys}`, off: menu.tab.kind === "welcome", run: () => close(menu.tab.id) },
-        { label: "Close others", off: !closable(others), run: () => closeAll(others) },
-        { label: "Close to the right", off: !closable(right), run: () => closeAll(right) },
-        { label: "Close to the left", off: !closable(left), run: () => closeAll(left) },
-        { label: "Close all", off: !closable(tabs), run: () => closeAll(tabs) },
+        { label: "Close others", off: !closable(others), run: () => void closeAll(others) },
+        { label: "Close to the right", off: !closable(right), run: () => void closeAll(right) },
+        { label: "Close to the left", off: !closable(left), run: () => void closeAll(left) },
+        { label: "Close all", off: !closable(tabs), run: () => void closeAll(tabs) },
       ]
     : [];
 
@@ -57,7 +79,7 @@ export function TabBar() {
       {tabs.map((t) => (
         <div
           key={t.id}
-          className={`group flex h-7 max-w-52 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-md border border-b-0 px-2.5 text-xs ${
+          className={`group flex h-7 max-w-64 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-md border border-b-0 px-2.5 text-xs ${
             t.id === activeId
               ? "border-zinc-700 bg-zinc-900 text-zinc-100"
               : "border-transparent bg-zinc-950 text-zinc-500 hover:bg-zinc-900/60"
@@ -98,6 +120,7 @@ export function TabBar() {
           ) : (
             <span className="truncate">{t.title}</span>
           )}
+          <TabMarks tab={t} />
           {t.kind !== "welcome" && (
             <button
               className="rounded px-0.5 text-zinc-600 opacity-0 hover:bg-zinc-700 hover:text-zinc-200 group-hover:opacity-100"

@@ -50,7 +50,7 @@ async fn attached_database_is_a_namespace_with_its_own_tables() {
     }
 
     let attach = vec![SqliteAttach { alias: "aux".into(), path: aux.to_str().unwrap().into() }];
-    let setup = session_setup("sqlite", "", 0, &attach).unwrap();
+    let setup = session_setup("sqlite", "", 0, &attach, false).unwrap();
     let drv = SqliteDriver::connect_with_setup(d.join("main.db").to_str().unwrap(), setup)
         .await
         .unwrap();
@@ -82,7 +82,7 @@ async fn attached_database_is_a_namespace_with_its_own_tables() {
 async fn startup_script_runs_on_every_pooled_connection() {
     let d = dir("startup");
     let setup =
-        session_setup("sqlite", "CREATE TEMP VIEW marker AS SELECT 42 AS x;", 0, &[]).unwrap();
+        session_setup("sqlite", "CREATE TEMP VIEW marker AS SELECT 42 AS x;", 0, &[], false).unwrap();
     let drv = SqliteDriver::connect_with_setup(d.join("main.db").to_str().unwrap(), setup)
         .await
         .unwrap();
@@ -103,7 +103,7 @@ async fn startup_script_runs_on_every_pooled_connection() {
 #[tokio::test]
 async fn failing_startup_statement_fails_the_connection_with_its_number() {
     let d = dir("badstartup");
-    let setup = session_setup("sqlite", "SELECT 1; SELECT * FROM no_such_table", 0, &[]).unwrap();
+    let setup = session_setup("sqlite", "SELECT 1; SELECT * FROM no_such_table", 0, &[], false).unwrap();
     let err = match SqliteDriver::connect_with_setup(d.join("main.db").to_str().unwrap(), setup)
         .await
     {
@@ -118,6 +118,6 @@ async fn failing_startup_statement_fails_the_connection_with_its_number() {
 fn bad_attach_alias_is_refused_before_any_sql() {
     for alias in ["main", "temp", "x\"; DROP TABLE t; --", ""] {
         let attach = vec![SqliteAttach { alias: alias.into(), path: "a.db".into() }];
-        assert!(session_setup("sqlite", "", 0, &attach).is_err(), "{alias}");
+        assert!(session_setup("sqlite", "", 0, &attach, false).is_err(), "{alias}");
     }
 }

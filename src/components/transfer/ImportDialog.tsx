@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ipc } from "../../lib/ipc";
+import { guardJob } from "../../stores/guard";
 import {
   autoMapColumns,
   bulkMethodLabel,
@@ -72,7 +73,8 @@ export function ImportDialog({ profileId, entity, columns, onClose }: Props) {
 
   const start = async () => {
     if (!path || !preview) return;
-    if (truncate && !confirmAction(`Delete every row of "${entity.name}" before importing? This cannot be undone.`)) return;
+    if (truncate && !(await confirmAction(`Delete every row of "${entity.name}" before importing? This cannot be undone.`))) return;
+    if (truncate && !(await guardJob(profileId, entity.namespace, `Delete every row of ${entity.name}, then import`))) return;
     // Skipped rows are read but not written, so the count is of rows read.
     const verb = onDuplicate === "error" ? "inserted" : "processed";
     setRunning(true);

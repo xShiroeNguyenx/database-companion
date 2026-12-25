@@ -91,6 +91,24 @@ jobs:
           workspaces: src-tauri
           key: release-${{ matrix.label }}
 
+      # Goes into the GitHub release and into latest.json, which is what the app
+      # shows next to "Install". Editing the release later changes only GitHub.
+      - name: Read release notes
+        id: notes
+        shell: bash
+        run: |
+          file="docs/releases/$GITHUB_REF_NAME.md"
+          {
+            echo "body<<END_OF_RELEASE_NOTES"
+            if [ -f "$file" ]; then
+              tr -d '\r' < "$file"
+            else
+              echo "See CHANGELOG.md for what changed."
+            fi
+            echo "END_OF_RELEASE_NOTES"
+          } >> "$GITHUB_OUTPUT"
+          [ -f "$file" ] || echo "::warning::$file is missing, so the release only points to the changelog."
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -99,7 +117,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Database Companion ${{ github.ref_name }}"
-          releaseBody: "See CHANGELOG.md for what changed."
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true

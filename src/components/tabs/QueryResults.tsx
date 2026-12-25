@@ -119,6 +119,8 @@ export function QueryResults({ tabId, editing }: { tabId: string; editing: Resul
   }
 
   const current = panes[Math.min(active, panes.length - 1)];
+  // The grid shows these itself; the other panes would pass off the run before as this one.
+  const failure = current?.key === "final" ? null : (state?.error ?? (state?.stopped ? "The query was stopped." : null));
 
   return (
     <div className="flex h-full flex-col">
@@ -137,8 +139,14 @@ export function QueryResults({ tabId, editing }: { tabId: string; editing: Resul
           </button>
         ))}
       </div>
+      {failure && (
+        <div role="alert" className="max-h-1/2 shrink-0 overflow-auto border-b border-zinc-800 p-3 font-mono text-xs text-red-300">
+          <div className="whitespace-pre-wrap break-words">{failure}</div>
+          <div className="mt-1 text-zinc-500">Below is the result of the run before.</div>
+        </div>
+      )}
 
-      <div className="min-h-0 flex-1">
+      <div className={`min-h-0 flex-1 ${failure ? "opacity-50" : ""}`}>
         {current?.key === "msg" ? (
           <div className="h-full overflow-auto p-3 font-mono text-xs text-zinc-300">
             {messages.length === 0 ? (

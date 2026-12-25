@@ -84,6 +84,14 @@ pub struct ConnectionProfile {
     /// SQLite only: other database files attached on every connection.
     #[serde(default)]
     pub sqlite_attach: Vec<SqliteAttach>,
+
+    // --- Safety (v1.6.0). ---
+    /// Refuse everything that writes, in the app and on the server.
+    #[serde(default)]
+    pub read_only: bool,
+    /// "" | "production" | "staging" | "development"
+    #[serde(default)]
+    pub environment: String,
 }
 
 /// One `ATTACH DATABASE path AS alias` of a SQLite profile.
@@ -221,6 +229,8 @@ pub fn import_bundle(
                 // Keep the local fingerprint: the remote one was stripped.
                 p.ssh_fingerprint = slot.ssh_fingerprint.clone();
                 p.save_password = slot.save_password;
+                // An import must not unlock what was locked here.
+                p.read_only |= slot.read_only;
                 *slot = p;
                 imported += 1;
                 continue;
@@ -280,6 +290,8 @@ mod tests {
             ping_secs: 60,
             hidden_databases: "information_schema, mysql".into(),
             sqlite_attach: vec![],
+            read_only: false,
+            environment: String::new(),
         }
     }
 

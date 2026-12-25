@@ -176,8 +176,8 @@ export function ObjectFormEditor({ tab, kind }: { tab: Tab; kind: FormKind }) {
         {original && (
           <button
             className={btn}
-            onClick={() => {
-              if (!dirty || confirmAction("Discard your changes and read the definition again?")) {
+            onClick={async () => {
+              if (!dirty || (await confirmAction("Discard your changes and read the definition again?"))) {
                 setNotice(null);
                 void load(original.name);
               }

@@ -51,8 +51,8 @@ export function HistoryTab() {
         />
         <button
           className={btn}
-          onClick={() => {
-            if (confirmAction("Clear all history?")) {
+          onClick={async () => {
+            if (await confirmAction("Clear all history?")) {
               void ipc.historyClear().then(() => load(""));
             }
           }}

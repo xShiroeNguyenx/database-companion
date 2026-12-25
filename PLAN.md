@@ -678,3 +678,25 @@ Test sống: `tests/table_ddl.rs` (`--ignored`, cần server vứt đi; xem đ�
 
 `lib/updateCheck.ts` (luật: một ngày một lần, so version), `stores/updates.ts` (hook `useAutoUpdateCheck`, nhớ bản đã thấy ở
 localStorage `dbc.updates` để mở lại app vẫn báo mà không gọi mạng), nút trên `StatusBar`. Bản dev không tự kiểm.
+
+---
+
+## An toàn trên production (v1.6.0 — 2026-12-25)
+
+- **Chỉ đọc.** `core/read_only.rs` bọc driver ngay lúc kết nối nên mọi lệnh lấy connection từ `AppState` đều bị chặn, kể cả lệnh
+  thêm sau này (viết đủ mọi method của trait). Lớp hai là `read_only_statement` trong `session_setup`, chạy cả trước lẫn sau
+  startup script. `core/sql_guard.rs` chỉ cho qua câu **đã biết là đọc**; đây là chống nhầm, không phải ranh giới bảo mật.
+- **Hỏi trước.** `sql_guard::risks` (Rust, dùng chung bộ tách câu với lúc chạy) → `stores/guard.ts` → `GuardDialog`. `ipc.applyDdl`
+  tự hỏi trên production nên các dialog không phải gọi riêng.
+- **Commit thủ công.** `core/transaction.rs`: mỗi tab một connection tách khỏi pool, khoá theo `ExecOpts.tx_id` = id tab. MySQL dùng
+  `autocommit = 0` (vẫn đúng sau commit ngầm của DDL), PG/SQLite dùng `BEGIN`. COMMIT/ROLLBACK gõ tay bị từ chối. PG: kiểm transaction
+  còn sống trước COMMIT, vì COMMIT của transaction hỏng là rollback mà vẫn báo thành công.
+- Script tự mở `BEGIN` ngoài chế độ này chạy trên connection riêng rồi đóng, không trả connection bẩn về pool.
+- **Hỏi có/không:** chỉ dùng `askYesNo`/`confirmAction` (`stores/confirm.ts`) và luôn `await`. Plugin dialog của Tauri thay
+  `window.confirm` bằng hàm async nên kết quả luôn truthy; `confirm.test.ts` quét mã nguồn để chặn dùng lại.
+- Test: `src-tauri/tests/safety.rs` (SQLite luôn chạy; MySQL/MariaDB/PG cần server vứt đi). CI job `live-databases` chạy các test
+  `--ignored` trên MySQL 5.7/8.0, MariaDB 10.4, PostgreSQL 17.
+- **Key AI:** `core/ai.rs` gắn key ở backend, `storage/secrets.rs` giữ trong keyring (`ai:claude`, `ai:gemini`); webview chỉ biết có
+  key hay chưa. `stores/aiKeys.ts` chuyển key cũ từ localStorage, chỉ xoá bản cũ khi keyring đã đọc lại đúng.
+- **So sánh plan:** `lib/planCompare.ts` (hàm thuần) canh hai plan theo thứ tự duyệt, ghép bước cùng bảng; `stores/plans.ts` chỉ giữ
+  trong bộ nhớ vì plan chứa giá trị của truy vấn. MariaDB cũ trả khoá `"table"` lặp trong cùng object: `uniqueKeys` trước khi parse.

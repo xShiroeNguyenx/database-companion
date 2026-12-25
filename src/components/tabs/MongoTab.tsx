@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
 import { json } from "@codemirror/lang-json";
 import { ipc } from "../../lib/ipc";
+import { guardInput } from "../../stores/guard";
 import { useResults } from "../../stores/results";
 import { confirmAction, useSettings } from "../../stores/settings";
 import type { Tab } from "../../stores/tabs";
@@ -46,6 +47,7 @@ export function MongoTab({ tab }: { tab: Tab }) {
               skip: 0,
             }
           : { kind: "MongoAggregate" as const, collection: entity.name, pipeline };
+      if (!(await guardInput(profileId, input, entity.namespace))) return;
       const result = await ipc.executeQuery(profileId, input, {
         namespace: entity.namespace,
         batch_size: 200,
@@ -116,7 +118,7 @@ export function MongoTab({ tab }: { tab: Tab }) {
     if (!editor || editor.isNew) return;
     const id = (editor.original as Record<string, unknown>)?._id;
     if (id === undefined) return;
-    if (!confirmAction("Delete this document?")) return;
+    if (!(await confirmAction("Delete this document?"))) return;
     try {
       await ipc.applyRowChanges(profileId, entity, [
         { op: "delete", pk: { _id: { t: "Json", v: id } }, values: {} },

@@ -79,9 +79,18 @@ Bắt kịp những tính năng HeidiSQL có, ở những gì dùng hằng ngày
 - **Cây schema** — xoá view, routine, trigger, event, database, schema và nhiều bảng cùng lúc.
 - **Múi giờ MySQL** — connection theo server; dump và transfer giữ đúng thời điểm giữa các server.
 
-### ✅ v1.5.0 — Thông báo cập nhật *(hiện tại)*
+### ✅ v1.5.0 — Thông báo cập nhật
 
 - **Thông báo cập nhật** — mỗi ngày kiểm tra một lần, báo phiên bản mới trên thanh trạng thái và không bao giờ tự cài.
+
+### ✅ v1.6.0 — Làm việc với production an toàn hơn *(hiện tại)*
+
+- **Kết nối chỉ đọc** — cả app lẫn server đều từ chối ghi.
+- **Nhãn môi trường** — Production, Staging, Development; câu lệnh nguy hiểm trên production phải gõ tên database.
+- **Cảnh báo** UPDATE và DELETE thiếu WHERE.
+- **Commit thủ công** — tab truy vấn giữ thay đổi trong transaction cho tới khi Commit hoặc Rollback.
+- **So sánh query plan** — đặt hai plan cạnh nhau để thấy một index thực sự thay đổi điều gì.
+- **Key AI** nằm trong kho bí mật của hệ điều hành.
 
 ---
 
@@ -89,8 +98,7 @@ Bắt kịp những tính năng HeidiSQL có, ở những gì dùng hằng ngày
 
 Đây là những hướng đang được khám phá, không phải cam kết. Ưu tiên có thể thay đổi theo phản hồi.
 
-- **Thêm engine** — Microsoft SQL Server, Oracle, ClickHouse.
-- **So sánh query plan** — đặt hai plan cạnh nhau để thấy một index thực sự thay đổi điều gì.
+- **Thêm engine** — Oracle.
 - **Plugin mạnh hơn** — đóng góp cả panel và định dạng export, không chỉ SQL và formatter.
 - **Đồng bộ workspace qua server** — hiện tại chia sẻ bằng file; bản có máy chủ sẽ giúp cả nhóm tự động đồng bộ.
 

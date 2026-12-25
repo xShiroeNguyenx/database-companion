@@ -10,6 +10,7 @@ use crate::core::query::{
     IndexInfo, Namespace, NamespacePath, ProgramSession, QueryInput, QueryResult, RowChange, TableDef,
 };
 use crate::core::session::SessionRegistry;
+use crate::core::transaction::{TxAction, TxPool, TxState};
 use crate::core::value::DbValue;
 use crate::error::AppError;
 
@@ -26,6 +27,7 @@ use super::sql_exec::{apply_session_setup, preflight_session_setup, fetch_all_st
 
 pub struct MysqlDriver {
     pool: MySqlPool,
+    txs: TxPool<MySql>,
     /// For the extra connections (see `cancel_backend` and `open_utc`).
     opts: MySqlConnectOptions,
     setup: SessionSetup,
@@ -112,7 +114,7 @@ impl MysqlDriver {
             .connect_with(opts.clone())
             .await
             .map_err(|e| AppError::Driver(e.to_string()))?;
-        Ok(Self { pool, opts, setup })
+        Ok(Self { pool, txs: TxPool::new(Dialect::Mysql), opts, setup })
     }
 
     fn q(ident: &str) -> String {
@@ -486,6 +488,7 @@ impl Connection for MysqlDriver {
                 let init = Self::init_sql(&opts);
                 run_script(
                     &self.pool,
+                    &self.txs,
                     Dialect::Mysql,
                     &text,
                     &opts,
@@ -498,6 +501,15 @@ impl Connection for MysqlDriver {
             }
             _ => Err(AppError::Unsupported("only SQL on MySQL".into())),
         }
+    }
+
+    async fn transaction(
+        &self,
+        id: &str,
+        action: TxAction,
+        sessions: &SessionRegistry,
+    ) -> Result<TxState, AppError> {
+        self.txs.act(id, action, sessions).await
     }
 
     async fn apply_row_changes(
@@ -800,6 +812,7 @@ impl Connection for MysqlDriver {
     }
 
     async fn close(&self) {
+        self.txs.clear();
         self.pool.close().await;
     }
 }

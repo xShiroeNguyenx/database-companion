@@ -48,8 +48,13 @@ export const useConnections = create<ConnectionsStore>((set, get) => ({
   },
 
   save: async (profile, password, sshSecret) => {
+    const before = get().profiles.find((p) => p.id === profile.id);
     const profiles = await ipc.profileSave(profile, password, sshSecret);
     set({ profiles });
+    // The open connection would keep the old mode under the new label.
+    if (before && !!before.read_only !== !!profile.read_only && get().states[profile.id]?.connected) {
+      await get().disconnect(profile.id);
+    }
   },
 
   remove: async (id) => {
@@ -84,3 +89,11 @@ export const useConnections = create<ConnectionsStore>((set, get) => ({
   openDialog: (profile) => set({ editing: profile, dialogOpen: true }),
   closeDialog: () => set({ editing: null, dialogOpen: false }),
 }));
+
+/** Whether the open connection refuses to write; for a closed one, whether it will. */
+export function useReadOnly(profileId: string | null | undefined): boolean {
+  return useConnections((s) => {
+    if (!profileId) return false;
+    return s.states[profileId]?.caps?.read_only ?? s.profiles.find((p) => p.id === profileId)?.read_only ?? false;
+  });
+}

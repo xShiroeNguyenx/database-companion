@@ -69,3 +69,75 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  # The drivers against real servers: each version sends its metadata in other
+  # types, which no mock would notice. One thread, because the tests of a file
+  # share a database.
+  live-databases:
+    name: Live databases
+    runs-on: ubuntu-22.04
+    services:
+      mysql57:
+        image: mysql:5.7
+        env: { MYSQL_ALLOW_EMPTY_PASSWORD: "yes" }
+        ports: ["33570:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 5s --health-retries 30
+      mysql80:
+        image: mysql:8.0
+        env: { MYSQL_ALLOW_EMPTY_PASSWORD: "yes" }
+        ports: ["33800:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 5s --health-retries 30
+      mariadb104:
+        image: mariadb:10.4
+        env: { MYSQL_ALLOW_EMPTY_PASSWORD: "yes" }
+        ports: ["33104:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 5s --health-retries 30
+      postgres17:
+        image: postgres:17
+        env: { POSTGRES_HOST_AUTH_METHOD: trust }
+        ports: ["33517:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1" --health-interval 5s --health-retries 30
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
+            build-essential default-mysql-client
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: live
+      # Tauri's build script wants the folder, not its contents.
+      - run: mkdir -p dist
+      # The time zone tests need two servers in different zones, neither in UTC.
+      - name: Set time zones
+        run: |
+          mysql -h 127.0.0.1 -P 33570 -u root -e "SET GLOBAL time_zone = '+09:00'"
+          mysql -h 127.0.0.1 -P 33104 -u root -e "SET GLOBAL time_zone = '+07:00'"
+      - name: Build tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --no-run
+      - name: MySQL and MariaDB
+        run: |
+          for port in 33570 33800 33104; do
+            echo "::group::port $port"
+            DBC_TEST_MYSQL_PORT=$port cargo test --manifest-path src-tauri/Cargo.toml \
+              --lib --test table_ddl --test safety -- --ignored --test-threads=1 mysql
+            echo "::endgroup::"
+          done
+      - name: PostgreSQL
+        env: { DBC_TEST_PG_PORT: "33517" }
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --test table_ddl --test safety -- --ignored --test-threads=1 postgres pg
+      - name: Time zones
+        env: { DBC_TEST_MYSQL_PORT: "33104", DBC_TEST_MYSQL_PORT2: "33570" }
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --test mysql_time_zone -- --ignored --test-threads=1

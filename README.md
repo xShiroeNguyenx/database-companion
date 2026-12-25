@@ -6,7 +6,7 @@
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![Engines](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![Version](https://img.shields.io/badge/version-1.5.1-success)
+![Version](https://img.shields.io/badge/version-1.6.0-success)
 ![Stack](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -29,6 +29,8 @@ Built on **Tauri 2**, it ships as a small native desktop application for Windows
 - **Connection manager** — create, edit, duplicate, delete, and test connection profiles, each with an optional color/tag.
 - **Secure credentials** — passwords are stored in the **OS credential store** (via `keyring`: Windows Credential Manager, macOS Keychain, Linux Secret Service), never written to disk in plaintext. A per‑profile *"don't save password / ask each time"* option is available.
 - **SSH tunneling** — connect through a bastion host using a pure‑Rust SSH implementation (`russh`), with password or private‑key authentication and trust‑on‑first‑use host‑key pinning (SHA‑256).
+- **Read‑only connections** — refuse everything that writes, in the app and on the server.
+- **Environment labels** — Production, Staging or Development on the tree, tabs and status bar; on production, dangerous statements ask for the database name.
 - **SSL/TLS** per engine — `disabled` / `preferred` / `required` / `verify‑ca` modes with an optional CA certificate, and a client certificate for MySQL/MariaDB and PostgreSQL.
 - **Connection settings** — folders in the connection tree, a startup script run on every new connection, query timeout, keep‑alive ping interval, databases hidden by pattern, and SQLite databases attached with `ATTACH`.
 - **Server admin** — edit server variables (`SET GLOBAL` / `PERSIST`, `ALTER SYSTEM`), `FLUSH`, create users and change passwords without the password reaching the log, connection info and statistics.
@@ -47,8 +49,10 @@ Built on **Tauri 2**, it ships as a small native desktop application for Windows
 - **Multiple result sets** — a script's statements each return a result; browse them across `Result 1…N · Messages` sub‑tabs.
 - **Stop** — ends a running query on the server.
 - **EXPLAIN** — one click wraps the current statement in the engine‑appropriate plan command.
-- **Query profiling** — **Profile** opens a visual plan tree: a heat bar per step showing its own share of the plan's cost, measured timings via `ANALYZE` on PostgreSQL and MySQL/MariaDB, and a flag when the planner's row estimate is off by more than 10×.
+- **Query profiling** — **Profile** opens a visual plan tree: a heat bar per step showing its own share of the plan's cost, measured timings via `ANALYZE` on PostgreSQL and MySQL/MariaDB, and a flag when the planner's row estimate is off by more than 10×. Keep a plan and compare it with a later one, side by side, to see what an index changed.
 - **Query parameters** — write `:name` and fill in the value when the query runs.
+- **Manual commit** — a query tab can keep its changes in one transaction until *Commit* or *Rollback*.
+- **Warning before UPDATE or DELETE without WHERE.**
 - **Go on after an error** — optionally run the rest of a script and list what failed.
 - **Productivity** — find & replace, **Format SQL** (`sql-formatter`), save to `.sql` (`Ctrl+S`), and reusable snippets.
 
@@ -98,7 +102,7 @@ Built on **Tauri 2**, it ships as a small native desktop application for Windows
 - **Favorites** — pin frequently used tables, views, and collections.
 - **Query history** — stored locally in SQLite; searchable, double‑click to re‑run.
 - **Workspace restore** — open tabs are remembered between sessions; tabs that need a live connection offer an inline reconnect.
-- **AI SQL** *(bring your own key)* — generate SQL from natural language, explain or optimize a query, or hold an **iterative chat** that refines a query over several turns and runs it in one click. Every call is schema‑aware (tables, columns, current namespace, and the shape of your last result). Uses **Anthropic Claude** (default `claude-opus-4-8`) or **Google Gemini** (default `gemini-2.5-flash`); provider, model, and API key are configured in Settings and stored locally.
+- **AI SQL** *(bring your own key)* — generate SQL from natural language, explain or optimize a query, or hold an **iterative chat** that refines a query over several turns and runs it in one click. Every call is schema‑aware (tables, columns, current namespace, and the shape of your last result). Uses **Anthropic Claude** (default `claude-opus-4-8`) or **Google Gemini** (default `gemini-2.5-flash`); provider, model, and API key are configured in Settings; the key is kept in the OS credential store.
 - **Plugins** — declarative JSON manifests add SQL snippets, context‑menu commands, and column formatters, with no executable code. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Team sharing** — export connection configurations without their secrets, and move a whole workspace (tabs, favorites, snippets, schedules, dashboards) between machines.
 - **In‑app updates** — a daily check announces new versions in the status bar (can be turned off); download and install signed releases from Settings → Updates. See [docs/UPDATES.md](docs/UPDATES.md).
@@ -209,7 +213,7 @@ See [PLAN.md](PLAN.md) for the full technical design and rationale.
 ## Roadmap & changelog
 
 - **[ROADMAP.md](ROADMAP.md)** — shipped milestones and what's under consideration next.
-- **[CHANGELOG.md](CHANGELOG.md)** — version history (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0 → v1.5.0 → v1.5.1).
+- **[CHANGELOG.md](CHANGELOG.md)** — version history (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0 → v1.5.0 → v1.5.1 → v1.6.0).
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — writing a plugin manifest.
 - **[docs/UPDATES.md](docs/UPDATES.md)** — enabling in‑app updates for your own builds.
 
@@ -219,7 +223,7 @@ See [PLAN.md](PLAN.md) for the full technical design and rationale.
 
 - Passwords and SSH secrets are stored in the **OS credential store**, never in `profiles.json`. Exported connection bundles carry configuration only — no password, passphrase, or pinned host key.
 - SSH host keys use **trust‑on‑first‑use** with SHA‑256 pinning; a changed key is surfaced, never silently accepted.
-- AI provider API keys are kept in **local settings only** and are sent solely to the provider you select.
+- AI provider API keys are kept in the **OS credential store**, are added to requests by the backend, and are sent solely to the provider you select.
 - All mutations are **previewed before execution** and SQL edits run in a transaction.
 - Plugins are **data, not code** — a manifest may declare SQL and formatting rules, and nothing else.
 - Updates install only when the release's **minisign signature** matches the public key compiled into the build.

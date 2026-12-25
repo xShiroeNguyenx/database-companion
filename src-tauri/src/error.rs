@@ -37,6 +37,10 @@ pub enum AppError {
     #[error("query stopped")]
     Cancelled,
 
+    /// The profile is marked read-only.
+    #[error("this connection is read-only: {0}")]
+    ReadOnly(String),
+
     #[error("operation not supported by this engine: {0}")]
     Unsupported(String),
 }
@@ -53,6 +57,7 @@ impl AppError {
             AppError::SessionNotFound => "session_not_found",
             AppError::Keyring(_) => "keyring",
             AppError::Cancelled => "cancelled",
+            AppError::ReadOnly(_) => "read_only",
             AppError::Unsupported(_) => "unsupported",
         }
     }

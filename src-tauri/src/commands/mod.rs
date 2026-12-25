@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod ai;
 pub mod connections;
 pub mod ddl;
 pub mod history;

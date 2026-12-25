@@ -6,6 +6,8 @@ import { ipc } from "../../lib/ipc";
 import { useConnections } from "../../stores/connections";
 import { pluginCommands, renderCommandSql } from "../../stores/plugins";
 import { confirmAction } from "../../stores/settings";
+import { confirmDisconnect } from "../../stores/transactions";
+import { EnvBadge } from "../EnvBadge";
 import { useTabs } from "../../stores/tabs";
 import { nsKey, useTree } from "../../stores/tree";
 import type { ConnectionProfile, Entity, Namespace, NamespacePath } from "../../types/db";
@@ -225,6 +227,7 @@ export function SchemaTree() {
 
   /** Save a changed profile and, when it is open, connect again so the change applies. */
   const saveAndReconnect = async (next: ConnectionProfile) => {
+    if (!(await confirmDisconnect(next.id))) return;
     await save(next);
     if (!states[next.id]?.connected) return;
     setBusy(next.id);
@@ -266,8 +269,8 @@ export function SchemaTree() {
     });
   };
 
-  const detachDatabase = (p: ConnectionProfile, alias: string) => {
-    if (!confirmAction(`Detach "${alias}" from ${p.name}? The file itself is not touched.`)) return;
+  const detachDatabase = async (p: ConnectionProfile, alias: string) => {
+    if (!(await confirmAction(`Detach "${alias}" from ${p.name}? The file itself is not touched.`))) return;
     const next = {
       ...p,
       sqlite_attach: (p.sqlite_attach ?? []).filter((a) => a.alias.toLowerCase() !== alias.toLowerCase()),
@@ -381,7 +384,9 @@ export function SchemaTree() {
                   void tree.loadNamespaces(p.id);
                 },
               },
-              { label: "Disconnect", action: () => void disconnect(p.id) },
+              { label: "Disconnect", action: async () => {
+                if (await confirmDisconnect(p.id)) await disconnect(p.id);
+              } },
               ...pluginItems("connection", p),
             ]
           : [{ label: "Connect", action: () => void ensureConnected(p) }]),
@@ -389,8 +394,8 @@ export function SchemaTree() {
         {
           label: "Delete connection",
           danger: true,
-          action: () => {
-            if (confirmAction(`Delete connection "${p.name}"?`)) void remove(p.id);
+          action: async () => {
+            if ((await confirmDisconnect(p.id)) && (await confirmAction(`Delete connection "${p.name}"?`))) void remove(p.id);
           },
         },
       ],
@@ -753,9 +758,10 @@ export function SchemaTree() {
             className={`size-2 rounded-full ${connected ? "" : "opacity-30"}`}
             style={{ backgroundColor: p.color || "#64748b" }}
           />
-          <span className={connected ? "text-zinc-200" : "text-zinc-500"}>
+          <span className={`truncate ${connected ? "text-zinc-200" : "text-zinc-500"}`} title={p.name}>
             {p.name || p.engine}
           </span>
+          <EnvBadge profile={p} />
           {busy === p.id && <span className="text-[10px] text-zinc-500">connecting…</span>}
           <span className="ml-auto text-[10px] uppercase text-zinc-600">{p.engine}</span>
         </div>

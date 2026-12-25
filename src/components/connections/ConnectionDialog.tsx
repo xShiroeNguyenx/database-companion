@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { useConnections } from "../../stores/connections";
-import type { ConnectionProfile, Engine, SqliteAttach, SshAuth, SslMode } from "../../types/db";
+import { confirmDisconnect } from "../../stores/transactions";
+import { ENVIRONMENTS } from "../../lib/safety";
+import type { ConnectionProfile, Engine, Environment, SqliteAttach, SshAuth, SslMode } from "../../types/db";
 import { errorMessage } from "../../types/db";
 import { allFolderPaths, attachAliasError, supportsQueryTimeout } from "../../lib/connAdmin";
 import { btn, btnPrimary, Field, inputCls, Modal } from "../ui";
@@ -54,6 +56,8 @@ function newProfile(): ConnectionProfile {
     ping_secs: 30,
     hidden_databases: "",
     sqlite_attach: [],
+    read_only: false,
+    environment: "",
   };
 }
 
@@ -137,6 +141,7 @@ export function ConnectionDialog() {
       setTestResult({ ok: false, message: problems.join("; ") });
       return;
     }
+    if (editing && wasConnected && !!editing.read_only !== profile.read_only && !(await confirmDisconnect(editing.id))) return;
     setSaving(true);
     try {
       await save(
@@ -302,6 +307,39 @@ export function ConnectionDialog() {
               </label>
             </>
           )}
+
+          <Field label="Environment">
+            <select
+              className={inputCls}
+              value={profile.environment}
+              onChange={(e) => set({ environment: e.target.value as Environment })}
+            >
+              {ENVIRONMENTS.map((e) => (
+                <option key={e.value} value={e.value}>
+                  {e.label}
+                </option>
+              ))}
+            </select>
+            {profile.environment === "production" && (
+              <p className="mt-1 text-[11px] text-zinc-500">
+                DROP, TRUNCATE and updates without WHERE ask for the database name before they run.
+              </p>
+            )}
+          </Field>
+          <label className="mb-3 flex items-start gap-2 text-xs text-zinc-300">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={profile.read_only}
+              onChange={(e) => set({ read_only: e.target.checked })}
+            />
+            <span>
+              Read-only connection
+              <span className="block text-[11px] text-zinc-500">
+                Guards against mistakes. For a real lock, use an account without write rights.
+              </span>
+            </span>
+          </label>
 
           <Field label="Color">
             <div className="flex gap-2">
@@ -536,7 +574,9 @@ export function ConnectionDialog() {
 
       {wasConnected && (
         <p className="mb-2 text-[11px] text-zinc-500">
-          This connection is open: changes take effect after you disconnect and connect again.
+          {!!editing?.read_only !== profile.read_only
+            ? "This connection is open: saving disconnects it, because the read-only mode changes."
+            : "This connection is open: changes take effect after you disconnect and connect again."}
         </p>
       )}
 

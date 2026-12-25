@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ipc } from "../../lib/ipc";
+import { guardJob } from "../../stores/guard";
 import type { ProgressEvent } from "../../types/db";
 import { errorMessage } from "../../types/db";
 import { btn, btnPrimary, Field, inputCls, Modal } from "../ui";
@@ -29,7 +30,7 @@ export function RestoreDialog({ profileId, label, onClose }: Props) {
   };
 
   const start = async () => {
-    if (!path) return;
+    if (!path || !(await guardJob(profileId, null, `Run SQL file ${path}`))) return;
     setRunning(true);
     setDone(false);
     setStatus("Starting…");

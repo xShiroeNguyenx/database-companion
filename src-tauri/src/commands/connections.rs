@@ -4,6 +4,8 @@ use tauri::State;
 
 use crate::core::admin::{session_setup, SessionSetup};
 use crate::core::driver::{Capabilities, Connection};
+use crate::commands::transfer::dialect_of;
+use crate::core::read_only::ReadOnlyConnection;
 use crate::core::tunnel::{SshAuth, Tunnel, TunnelConfig};
 use crate::drivers::mongo::{MongoConfig, MongoDriver};
 use crate::drivers::mysql::{MysqlConfig, MysqlDriver};
@@ -41,13 +43,15 @@ pub async fn establish(
             &profile.startup_sql,
             profile.query_timeout_secs,
             &profile.sqlite_attach,
+            profile.read_only,
         )?
     } else {
         SessionSetup::default()
     };
 
     if profile.engine == "sqlite" {
-        return Ok((Arc::new(SqliteDriver::connect_with_setup(&profile.file_path, setup).await?), None));
+        let driver = SqliteDriver::connect_with_setup(&profile.file_path, setup).await?;
+        return Ok((guarded(profile, Arc::new(driver)), None));
     }
 
     let db_port = if profile.port == 0 { default_port(&profile.engine) } else { profile.port };
@@ -135,7 +139,15 @@ pub async fn establish(
         ),
         other => return Err(AppError::Config(format!("unknown engine '{other}'"))),
     };
-    Ok((driver, tunnel))
+    Ok((guarded(profile, driver), tunnel))
+}
+
+fn guarded(profile: &ConnectionProfile, driver: Arc<dyn Connection>) -> Arc<dyn Connection> {
+    if profile.read_only {
+        Arc::new(ReadOnlyConnection::new(driver, dialect_of(&profile.engine)))
+    } else {
+        driver
+    }
 }
 
 fn resolve_password(

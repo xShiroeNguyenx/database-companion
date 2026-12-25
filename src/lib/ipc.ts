@@ -21,9 +21,12 @@ import type {
   ProgressEvent,
   QueryInput,
   QueryResult,
+  Risk,
   RowChange,
   TableDef,
+  TxState,
 } from "../types/db";
+import { guardStatements } from "../stores/guard";
 import { logged } from "../stores/sqlLog";
 import { describeInput } from "./sqlLog";
 import type { DumpOptions, ExportFormat, ExportOptions } from "./transferOptions";
@@ -31,6 +34,12 @@ import type { DumpOptions, ExportFormat, ExportOptions } from "./transferOptions
 export interface AppInfo {
   name: string;
   version: string;
+}
+
+/** Which AI providers have a saved key. */
+export interface AiKeys {
+  claude: boolean;
+  gemini: boolean;
 }
 
 /**
@@ -48,6 +57,12 @@ export const ipc = {
     invoke<void>("save_binary_file", { path, base64Data }),
   /** A file as a complete binary cell value (max 16 MB). */
   readBinaryFile: (path: string) => invoke<DbValue>("read_binary_file", { path }),
+
+  // AI providers: the key is added in the backend
+  aiKeys: () => invoke<AiKeys>("ai_keys"),
+  aiKeySet: (provider: "claude" | "gemini", key: string) => invoke<AiKeys>("ai_key_set", { provider, key }),
+  aiRequest: (provider: "claude" | "gemini", model: string, body: unknown) =>
+    invoke<{ status: number; body: string }>("ai_request", { provider, model, body }),
 
   // connections
   profilesList: () => invoke<ConnectionProfile[]>("profiles_list"),
@@ -107,6 +122,15 @@ export const ipc = {
   /** Stop a query started with `opts.query_id`; false = it had already ended. */
   cancelQuery: (profileId: string, queryId: string) =>
     invoke<boolean>("cancel_query", { profileId, queryId }),
+  /** What to ask about before running this. */
+  queryRisks: (profileId: string, input: QueryInput) => invoke<Risk[]>("query_risks", { profileId, input }),
+  statementRisks: (profileId: string, statements: string[]) =>
+    invoke<Risk[]>("statement_risks", { profileId, statements }),
+  /** The manual transaction started by `executeQuery` with `opts.tx_id`. */
+  transaction: (profileId: string, txId: string, action: "state" | "commit" | "rollback" | "release") => {
+    const send = () => invoke<TxState>("transaction", { profileId, txId, action });
+    return action === "commit" || action === "rollback" ? logged(profileId, action.toUpperCase(), send) : send();
+  },
   fetchMore: (sessionId: string, n = 500) => invoke<Page>("fetch_more", { sessionId, n }),
   closeSession: (sessionId: string) => invoke<void>("close_session", { sessionId }),
 
@@ -130,10 +154,14 @@ export const ipc = {
   // ddl
   generateDdl: (profileId: string, plan: DdlPlan) =>
     invoke<string[]>("generate_ddl", { profileId, plan }),
-  applyDdl: (profileId: string, statements: string[]) =>
-    logged(profileId, statements.join(";\n"), () =>
+  applyDdl: async (profileId: string, statements: string[]) => {
+    if (!(await guardStatements(profileId, statements))) {
+      throw { kind: "cancelled", message: "Not confirmed: nothing was run." };
+    }
+    return logged(profileId, statements.join(";\n"), () =>
       invoke<void>("apply_ddl", { profileId, statements }),
-    ),
+    );
+  },
   /** Create or replace a view, routine, trigger or event on MySQL/MariaDB. */
   saveObject: (
     profileId: string,

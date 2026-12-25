@@ -172,8 +172,8 @@ export function DesignerTab({ tab }: { tab: Tab }) {
           <button
             className={btn}
             disabled={!changed}
-            onClick={() => {
-              if (!confirmAction("Discard the changes made in this designer?")) return;
+            onClick={async () => {
+              if (!(await confirmAction("Discard the changes made in this designer?"))) return;
               setDef(original);
               setError(null);
               setNotice(null);

@@ -1,10 +1,8 @@
-import { useSettings } from "../stores/settings";
+import { useSettings, type AiProvider } from "../stores/settings";
 import { nsKey, useTree } from "../stores/tree";
+import { ipc } from "./ipc";
 import type { Engine, NamespacePath, QueryResult } from "../types/db";
 import { displayValue } from "../types/db";
-
-const CLAUDE_URL = "https://api.anthropic.com/v1/messages";
-const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
 interface Block {
   type: string;
@@ -17,45 +15,32 @@ export interface ChatTurn {
   content: string;
 }
 
-async function readError(res: Response, provider: string): Promise<never> {
-  let detail = "";
+/** Send through the backend, which adds the saved key. */
+async function request<T>(provider: AiProvider, model: string, body: unknown): Promise<T> {
+  const res = await ipc.aiRequest(provider, model, body);
+  let json: unknown = null;
   try {
-    const j = await res.json();
-    detail = j?.error?.message ?? JSON.stringify(j);
+    json = JSON.parse(res.body);
   } catch {
-    detail = await res.text().catch(() => "");
+    // Not from the provider itself, e.g. a proxy's error page.
   }
-  throw new Error(`${provider} API ${res.status}: ${detail.slice(0, 300)}`);
+  if (res.status !== 200 || json === null) {
+    const detail = (json as { error?: { message?: string } } | null)?.error?.message ?? res.body;
+    throw new Error(`${provider === "claude" ? "Claude" : "Gemini"} API ${res.status}: ${detail.slice(0, 300)}`);
+  }
+  return json as T;
 }
 
-/**
- * Call Claude's Messages API directly from the webview. The app runs in a Tauri
- * window with no CSP, so the browser fetch reaches api.anthropic.com with the
- * direct-browser-access header. Uses adaptive thinking (per Anthropic guidance).
- */
+/** Claude's Messages API. Uses adaptive thinking (per Anthropic guidance). */
 async function askClaude(system: string, turns: ChatTurn[]): Promise<string> {
-  const { aiApiKey, aiModel } = useSettings.getState();
-  if (!aiApiKey.trim()) {
-    throw new Error("Set your Anthropic API key in Settings (⚙) to use AI features.");
-  }
-  const res = await fetch(CLAUDE_URL, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": aiApiKey.trim(),
-      "anthropic-version": "2023-06-01",
-      "anthropic-dangerous-direct-browser-access": "true",
-    },
-    body: JSON.stringify({
-      model: aiModel || "claude-opus-4-8",
-      max_tokens: 4096,
-      thinking: { type: "adaptive" },
-      system,
-      messages: turns.map((t) => ({ role: t.role, content: t.content })),
-    }),
+  const model = useSettings.getState().aiModel || "claude-opus-4-8";
+  const data = await request<{ content?: Block[] }>("claude", model, {
+    model,
+    max_tokens: 4096,
+    thinking: { type: "adaptive" },
+    system,
+    messages: turns.map((t) => ({ role: t.role, content: t.content })),
   });
-  if (!res.ok) await readError(res, "Claude");
-  const data = (await res.json()) as { content?: Block[] };
   return (data.content ?? [])
     .filter((b) => b.type === "text" && b.text)
     .map((b) => b.text)
@@ -63,30 +48,18 @@ async function askClaude(system: string, turns: ChatTurn[]): Promise<string> {
     .trim();
 }
 
-/** Call Google Gemini's generateContent endpoint from the webview. */
+/** Google Gemini's generateContent endpoint. */
 async function askGemini(system: string, turns: ChatTurn[]): Promise<string> {
-  const { geminiApiKey, geminiModel } = useSettings.getState();
-  if (!geminiApiKey.trim()) {
-    throw new Error("Set your Gemini API key in Settings (⚙) to use AI features.");
-  }
-  const model = geminiModel || "gemini-2.5-flash";
-  const res = await fetch(`${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-goog-api-key": geminiApiKey.trim() },
-    body: JSON.stringify({
-      system_instruction: { parts: [{ text: system }] },
-      contents: turns.map((t) => ({
-        // Gemini calls the assistant role "model".
-        role: t.role === "assistant" ? "model" : "user",
-        parts: [{ text: t.content }],
-      })),
-      generationConfig: { maxOutputTokens: 4096 },
-    }),
+  const model = (useSettings.getState().geminiModel || "gemini-2.5-flash").trim();
+  const data = await request<{ candidates?: { content?: { parts?: { text?: string }[] } }[] }>("gemini", model, {
+    system_instruction: { parts: [{ text: system }] },
+    contents: turns.map((t) => ({
+      // Gemini calls the assistant role "model".
+      role: t.role === "assistant" ? "model" : "user",
+      parts: [{ text: t.content }],
+    })),
+    generationConfig: { maxOutputTokens: 4096 },
   });
-  if (!res.ok) await readError(res, "Gemini");
-  const data = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
-  };
   return (data.candidates?.[0]?.content?.parts ?? [])
     .map((p) => p.text ?? "")
     .join("")

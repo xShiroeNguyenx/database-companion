@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../../lib/ipc";
-import { useConnections } from "../../stores/connections";
+import { useConnections, useReadOnly } from "../../stores/connections";
 import { useResults } from "../../stores/results";
 import { useSettings } from "../../stores/settings";
 import { useTree } from "../../stores/tree";
@@ -77,6 +77,7 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
 /** Browse + edit one table (Navicat data tab). */
 export function DataTab({ tab }: { tab: Tab }) {
   const profile = useConnections((s) => s.profiles.find((p) => p.id === tab.profileId));
+  const readOnly = useReadOnly(tab.profileId);
   const { setLoading, setResult, setFailure } = useResults();
   const resultState = useResults((s) => s.byTab[tab.id]);
   const cacheMeta = useTree((s) => s.cacheMeta);
@@ -277,7 +278,7 @@ export function DataTab({ tab }: { tab: Tab }) {
     return <div className="p-4 text-sm text-zinc-500">Table tab missing context.</div>;
   }
 
-  const editable = pkCols.length > 0 && profile.engine !== "mongodb" && profile.engine !== "redis";
+  const editable = !readOnly && pkCols.length > 0 && profile.engine !== "mongodb" && profile.engine !== "redis";
 
   return (
     <div className="flex h-full flex-col">
@@ -312,7 +313,7 @@ export function DataTab({ tab }: { tab: Tab }) {
           Filters
         </button>
         {!editable && meta && (
-          <span className="text-[11px] text-amber-500/80">no key — read-only</span>
+          <span className="text-[11px] text-amber-500/80">{readOnly ? "read-only connection" : "no key — read-only"}</span>
         )}
         {editing.bar}
         <span className="ml-auto text-[11px] text-zinc-600">

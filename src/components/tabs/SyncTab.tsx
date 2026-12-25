@@ -166,8 +166,8 @@ export function SyncTab() {
 
   const apply = async () => {
     if (!dstProfile || !script.trim()) return;
-    if (!confirmAction(`Apply this script to "${dstProfile?.name}"? It modifies the target schema.`)) return;
-    if (!confirmAction(`Confirm again — structure changes on "${dstProfile?.name}" can be destructive and are not automatically reversible.`)) return;
+    if (!(await confirmAction(`Apply this script to "${dstProfile?.name}"? It modifies the target schema.`))) return;
+    if (!(await confirmAction(`Confirm again — structure changes on "${dstProfile?.name}" can be destructive and are not automatically reversible.`))) return;
     setBusy(true);
     setError(null);
     setApplied(null);

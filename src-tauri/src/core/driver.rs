@@ -9,6 +9,7 @@ use crate::core::query::{
     ProgramSession, QueryInput, QueryResult, RowChange, TableDef,
 };
 use crate::core::session::SessionRegistry;
+use crate::core::transaction::{TxAction, TxState};
 use crate::error::AppError;
 
 /// What a connected engine can do; drives which UI affordances show up.
@@ -21,6 +22,8 @@ pub struct Capabilities {
     pub erd: bool,
     pub mongo: bool,
     pub redis: bool,
+    /// Refuses to write (see `ReadOnlyConnection`).
+    pub read_only: bool,
 }
 
 /// Paged key listing for Redis (SCAN-based).
@@ -69,6 +72,18 @@ pub trait Connection: Send + Sync {
         opts: ExecOpts,
         sessions: &SessionRegistry,
     ) -> Result<QueryResult, AppError>;
+
+    /// Commit, roll back or look at the manual transaction `id`, which starts
+    /// with the first `execute` that names it in `ExecOpts::tx_id`.
+    async fn transaction(
+        &self,
+        id: &str,
+        action: TxAction,
+        sessions: &SessionRegistry,
+    ) -> Result<TxState, AppError> {
+        let _ = (id, action, sessions);
+        Err(AppError::Unsupported("manual transactions".into()))
+    }
 
     /// Grid mutations. `dry_run` ⇒ only generate preview statements.
     async fn apply_row_changes(

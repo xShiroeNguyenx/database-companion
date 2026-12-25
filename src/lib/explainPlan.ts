@@ -15,7 +15,7 @@ export interface PlanNode {
   cost?: number;
   /** Wall time for this subtree in ms (only with ANALYZE). */
   timeMs?: number;
-  /** Cost attributable to this node alone (subtree cost minus children). */
+  /** Cost, or time with ANALYZE, of this step alone (subtree minus children). */
   selfCost?: number;
   /** Extra name/value facts shown when a node is expanded. */
   extra: { label: string; value: string }[];
@@ -32,8 +32,11 @@ export interface ParsedPlan {
   note?: string;
 }
 
-const num = (v: unknown): number | undefined =>
-  typeof v === "number" && Number.isFinite(v) ? v : undefined;
+/** MySQL sends its costs as strings ("2835.76"). */
+const num = (v: unknown): number | undefined => {
+  const n = typeof v === "string" && v.trim() ? Number(v) : v;
+  return typeof n === "number" && Number.isFinite(n) ? n : undefined;
+};
 
 const str = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() ? v : undefined;
@@ -52,8 +55,9 @@ export function explainStatement(engine: Engine, stmt: string, analyze: boolean)
       return analyze
         ? `EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) ${body}`
         : `EXPLAIN (FORMAT JSON) ${body}`;
-    case "mysql":
     case "mariadb":
+      return `${analyze ? "ANALYZE" : "EXPLAIN"} FORMAT=JSON ${body}`;
+    case "mysql":
       // EXPLAIN ANALYZE (MySQL 8.0.18+) reports measured timings as a text
       // tree; FORMAT=JSON is estimates only but works everywhere.
       return analyze ? `EXPLAIN ANALYZE ${body}` : `EXPLAIN FORMAT=JSON ${body}`;
@@ -76,6 +80,19 @@ export function planText(result: QueryResult): string {
     .join("\n");
 }
 
+/**
+ * MariaDB before 10.8 writes the tables of a join as several "table" keys in
+ * one object, and JSON.parse keeps only the last. Number them; `baseKey` undoes it.
+ */
+function uniqueKeys(json: string): string {
+  let n = 0;
+  return json.replace(
+    /"(table|block-nl-join|read_sorted_file|temporary_table|filesort)"(\s*:\s*\{)/g,
+    (_, key: string, rest: string) => `"${key}#${n++}"${rest}`,
+  );
+}
+const baseKey = (key: string) => key.replace(/#\d+$/, "");
+
 function firstJsonCell(result: QueryResult): unknown {
   for (const row of result.rows) {
     for (const cell of row) {
@@ -83,7 +100,7 @@ function firstJsonCell(result: QueryResult): unknown {
     }
   }
   try {
-    return JSON.parse(planText(result));
+    return JSON.parse(uniqueKeys(planText(result)));
   } catch {
     return null;
   }
@@ -146,17 +163,73 @@ function parsePg(result: QueryResult): ParsedPlan | null {
   return finish(root, root.timeMs !== undefined, notes.join(" · ") || undefined);
 }
 
-// --- MySQL: EXPLAIN FORMAT=JSON ---------------------------------------------
+// --- MySQL and MariaDB: FORMAT=JSON -----------------------------------------
 
 type MyBlock = Record<string, unknown>;
 
+const isBlock = (v: unknown): v is MyBlock => !!v && typeof v === "object" && !Array.isArray(v);
+
+const MY_LABELS: Record<string, string> = {
+  ordering_operation: "Ordering",
+  grouping_operation: "Grouping",
+  duplicates_removal: "Duplicates removal",
+  union_result: "Union",
+  materialized_from_subquery: "Materialized subquery",
+  materialized: "Materialized subquery",
+  buffer_result: "Buffer result",
+  windowing: "Window functions",
+  filesort: "Sort",
+  temporary_table: "Temporary table",
+  "block-nl-join": "Block nested loop join",
+};
+
+/** The steps inside a block, in order. Lists and mere wrappers add no level. */
+function mySteps(block: MyBlock): PlanNode[] {
+  const out: PlanNode[] = [];
+  for (const [rawKey, value] of Object.entries(block)) {
+    const key = baseKey(rawKey);
+    if (Array.isArray(value)) {
+      for (const item of value) if (isBlock(item)) out.push(...mySteps(item));
+    } else if (!isBlock(value) || key === "cost_info") {
+      continue;
+    } else if (key === "table") {
+      out.push(myTableNode(value));
+    } else if (key === "query_block") {
+      out.push(myBlockNode(value, "Subquery"));
+    } else if (MY_LABELS[key]) {
+      out.push(myBlockNode(value, MY_LABELS[key]));
+    } else {
+      out.push(...mySteps(value));
+    }
+  }
+  return out;
+}
+
+function myBlockNode(b: MyBlock, label: string): PlanNode {
+  const cost = b.cost_info as MyBlock | undefined;
+  return node(label, {
+    cost: num(cost?.query_cost) ?? num(b.cost),
+    timeMs: num(b.r_total_time_ms),
+    children: mySteps(b),
+  });
+}
+
 function myTableNode(t: MyBlock): PlanNode {
-  const cost = t.cost_info as Record<string, unknown> | undefined;
+  const info = t.cost_info as MyBlock | undefined;
+  const [read, evaluate] = [num(info?.read_cost), num(info?.eval_cost)];
+  // `prefix_cost` also counts the tables joined before this one.
+  const own = read !== undefined || evaluate !== undefined ? (read ?? 0) + (evaluate ?? 0) : num(info?.prefix_cost);
+  const timeMs = num(t.r_total_time_ms) ?? num(t.r_table_time_ms);
   const out = node(str(t.access_type) ? `${t.access_type} scan` : "Table", {
     target: str(t.table_name),
-    rows: num(t.rows_produced_per_join) ?? num(t.rows_examined_per_scan),
-    cost: num(cost?.prefix_cost) ?? num(cost?.read_cost),
+    rows: num(t.rows_produced_per_join) ?? num(t.rows_examined_per_scan) ?? num(t.rows),
+    actualRows: num(t.r_rows),
+    cost: own ?? num(t.cost),
+    timeMs,
+    children: mySteps(t),
   });
+  // Neither counts the subqueries listed below the table.
+  out.selfCost = timeMs ?? out.cost;
   const push = (label: string, v: unknown) => {
     if (v !== undefined && v !== null && v !== "") out.extra.push({ label, value: String(v) });
   };
@@ -164,58 +237,29 @@ function myTableNode(t: MyBlock): PlanNode {
   push("Possible keys", Array.isArray(t.possible_keys) ? t.possible_keys.join(", ") : undefined);
   push("Key length", t.key_length);
   push("Rows examined/scan", t.rows_examined_per_scan);
+  push("Loops", t.r_loops);
   push("Filtered %", t.filtered);
-  push("Read cost", cost?.read_cost);
-  push("Eval cost", cost?.eval_cost);
-  push("Data read", cost?.data_read_per_join);
+  push("Actually filtered %", t.r_filtered);
+  push("Read cost", info?.read_cost);
+  push("Eval cost", info?.eval_cost);
+  push("Data read", info?.data_read_per_join);
+  push("Index condition", t.index_condition);
   push("Condition", t.attached_condition);
   push("Using index", t.using_index);
-  return out;
-}
-
-/** Walk the query_block tree; MySQL nests operations under varying keys. */
-function fromMyBlock(block: MyBlock, label = "Query block"): PlanNode {
-  const cost = block.cost_info as Record<string, unknown> | undefined;
-  const out = node(label, { cost: num(cost?.query_cost) });
-
-  const consume = (value: unknown, childLabel: string) => {
-    if (!value || typeof value !== "object") return;
-    if (Array.isArray(value)) {
-      for (const item of value) consume(item, childLabel);
-      return;
-    }
-    const obj = value as MyBlock;
-    if (obj.table) {
-      out.children.push(myTableNode(obj.table as MyBlock));
-      return;
-    }
-    if (obj.query_block) {
-      out.children.push(fromMyBlock(obj.query_block as MyBlock, "Subquery"));
-      return;
-    }
-    out.children.push(fromMyBlock(obj, childLabel));
-  };
-
-  if (block.table) out.children.push(myTableNode(block.table as MyBlock));
-  consume(block.nested_loop, "Nested loop");
-  consume(block.ordering_operation, "Ordering");
-  consume(block.grouping_operation, "Grouping");
-  consume(block.duplicates_removal, "Duplicates removal");
-  consume(block.union_result, "Union");
-  consume(block.materialized_from_subquery, "Materialized subquery");
   return out;
 }
 
 function parseMyJson(result: QueryResult): ParsedPlan | null {
   const json = firstJsonCell(result) as { query_block?: MyBlock } | null;
   if (!json?.query_block) return null;
-  return finish(fromMyBlock(json.query_block), false);
+  const root = myBlockNode(json.query_block, "Query block");
+  return finish(root, json.query_block.r_loops !== undefined);
 }
 
 // --- MySQL: EXPLAIN ANALYZE (indented text tree) -----------------------------
 
 const MY_LINE =
-  /^(?<indent>\s*)->\s*(?<label>[^(]+?)\s*(?:\(cost=(?<cost>[\d.e+-]+)\s+rows=(?<rows>[\d.e+-]+)\))?\s*(?:\(actual time=(?<t0>[\d.]+)\.\.(?<t1>[\d.]+)\s+rows=(?<arows>[\d.e+-]+)\s+loops=(?<loops>\d+)\))?\s*$/;
+  /^(?<indent>\s*)->\s*(?<label>.+?)\s*(?:\(cost=(?:[\d.e+-]+\.\.)?(?<cost>[\d.e+-]+)\s+rows=(?<rows>[\d.e+-]+)\))?\s*(?:\(actual time=(?<t0>[\d.e+-]+?)\.\.(?<t1>[\d.e+-]+)\s+rows=(?<arows>[\d.e+-]+)\s+loops=(?<loops>\d+)\)|\(never executed\))?\s*$/;
 
 function parseMyTree(result: QueryResult): ParsedPlan | null {
   const lines = planText(result)
@@ -285,18 +329,15 @@ function parseSqlite(result: QueryResult): ParsedPlan | null {
 
 /** Fill in `selfCost` and find the hottest node for the heat bars. */
 function finish(root: PlanNode, analyzed: boolean, note?: string): ParsedPlan {
+  const own = analyzed ? (n: PlanNode) => n.timeMs : (n: PlanNode) => n.cost;
   let max = 0;
-  const walk = (n: PlanNode) => {
-    for (const c of n.children) walk(c);
-    if (n.cost !== undefined) {
-      const childCost = n.children.reduce((s, c) => s + (c.cost ?? 0), 0);
-      n.selfCost = Math.max(0, n.cost - childCost);
-      max = Math.max(max, n.selfCost);
-    } else if (n.timeMs !== undefined) {
-      const childTime = n.children.reduce((s, c) => s + (c.timeMs ?? 0), 0);
-      n.selfCost = Math.max(0, n.timeMs - childTime);
-      max = Math.max(max, n.selfCost);
-    }
+  /** Returns what the whole subtree takes; a step without a number passes on that of its children. */
+  const walk = (n: PlanNode): number => {
+    const below = n.children.reduce((s, c) => s + walk(c), 0);
+    const total = own(n);
+    n.selfCost ??= total === undefined ? undefined : Math.max(0, total - below);
+    max = Math.max(max, n.selfCost ?? 0);
+    return total ?? below;
   };
   walk(root);
   return { root, maxSelfCost: max, analyzed, note };

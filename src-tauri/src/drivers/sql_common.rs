@@ -515,6 +515,12 @@ pub fn returns_rows(stmt: &str) -> bool {
         .iter()
         .any(|kw| lowered.starts_with(kw))
         || lowered.contains("returning")
+        // MariaDB's `ANALYZE <statement>`, unlike `ANALYZE TABLE`.
+        || lowered.strip_prefix("analyze").is_some_and(|rest| {
+            ["format", "select", "with", "insert", "update", "delete", "replace"]
+                .iter()
+                .any(|kw| rest.trim_start().starts_with(kw))
+        })
 }
 
 /// Build `UPDATE/INSERT/DELETE` for one grid change. Returns
@@ -940,6 +946,8 @@ mod tests {
         assert!(returns_rows("  WITH x AS (SELECT 1) SELECT * FROM x"));
         assert!(returns_rows("PRAGMA table_info('t')"));
         assert!(!returns_rows("UPDATE t SET a=1"));
+        assert!(returns_rows("ANALYZE FORMAT=JSON DELETE FROM t"));
+        assert!(!returns_rows("ANALYZE t"));
         assert!(returns_rows("INSERT INTO t (a) VALUES (1) RETURNING id"));
     }
 

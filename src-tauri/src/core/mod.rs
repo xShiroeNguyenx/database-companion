@@ -1,9 +1,13 @@
 pub mod admin;
+pub mod ai;
 pub mod csv_import;
 pub mod driver;
 pub mod dump;
 pub mod export;
 pub mod query;
+pub mod read_only;
 pub mod session;
+pub mod sql_guard;
+pub mod transaction;
 pub mod tunnel;
 pub mod value;

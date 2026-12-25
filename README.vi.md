@@ -6,7 +6,7 @@
 
 ![Nền tảng](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue)
 ![Engine](https://img.shields.io/badge/engines-MySQL%20%C2%B7%20PostgreSQL%20%C2%B7%20SQLite%20%C2%B7%20MongoDB%20%C2%B7%20Redis-informational)
-![Phiên bản](https://img.shields.io/badge/version-1.5.1-success)
+![Phiên bản](https://img.shields.io/badge/version-1.6.0-success)
 ![Stack](https://img.shields.io/badge/Tauri%202%20%C2%B7%20Rust%20%C2%B7%20React%2019-orange)
 
 ---
@@ -29,6 +29,8 @@
 - **Trình quản lý kết nối** — tạo, sửa, nhân bản, xóa và test profile kết nối, mỗi profile có màu/nhãn tùy chọn.
 - **Lưu thông tin đăng nhập an toàn** — mật khẩu được lưu trong **kho credential của hệ điều hành** (qua `keyring`: Windows Credential Manager, macOS Keychain, Linux Secret Service), không bao giờ ghi ra đĩa dưới dạng văn bản thuần. Có tùy chọn *"không lưu mật khẩu / hỏi mỗi lần"* cho từng profile.
 - **SSH tunnel** — kết nối qua máy bastion bằng hiện thực SSH thuần Rust (`russh`), xác thực bằng mật khẩu hoặc private key, ghim host‑key theo cơ chế tin‑cậy‑lần‑đầu (SHA‑256).
+- **Kết nối chỉ đọc** — từ chối mọi thao tác ghi, ở cả app lẫn server.
+- **Nhãn môi trường** — Production, Staging hoặc Development trên cây, tab và thanh trạng thái; trên production, câu lệnh nguy hiểm phải gõ tên database.
 - **SSL/TLS** theo từng engine — các chế độ `disabled` / `preferred` / `required` / `verify‑ca` với chứng chỉ CA tùy chọn, và chứng chỉ client cho MySQL/MariaDB và PostgreSQL.
 - **Thiết lập kết nối** — thư mục trên cây connection, startup script chạy trên mọi connection mới, query timeout, chu kỳ ping giữ kết nối, ẩn database theo mẫu, và gắn database SQLite bằng `ATTACH`.
 - **Quản trị server** — sửa biến server (`SET GLOBAL` / `PERSIST`, `ALTER SYSTEM`), `FLUSH`, tạo user và đổi mật khẩu mà mật khẩu không lọt vào log, thông tin và thống kê kết nối.
@@ -47,8 +49,10 @@
 - **Nhiều tập kết quả** — mỗi câu lệnh trong script trả về một kết quả; duyệt qua các sub‑tab `Result 1…N · Messages`.
 - **Stop** — dừng truy vấn đang chạy ngay trên server.
 - **EXPLAIN** — một cú nhấp bọc câu lệnh hiện tại trong lệnh xem plan phù hợp với engine.
-- **Query profiling** — nút **Profile** mở cây plan trực quan: mỗi bước có thanh nhiệt thể hiện phần chi phí của riêng nó, thời gian đo thật qua `ANALYZE` trên PostgreSQL và MySQL/MariaDB, và cảnh báo khi ước lượng số dòng lệch hơn 10×.
+- **Query profiling** — nút **Profile** mở cây plan trực quan: mỗi bước có thanh nhiệt thể hiện phần chi phí của riêng nó, thời gian đo thật qua `ANALYZE` trên PostgreSQL và MySQL/MariaDB, và cảnh báo khi ước lượng số dòng lệch hơn 10×. Có thể giữ lại một plan rồi đặt cạnh plan chạy sau để thấy index đã thay đổi điều gì.
 - **Tham số truy vấn** — viết `:name` rồi điền giá trị lúc chạy.
+- **Commit thủ công** — tab truy vấn giữ thay đổi trong một transaction cho tới khi *Commit* hoặc *Rollback*.
+- **Cảnh báo trước UPDATE hoặc DELETE thiếu WHERE.**
 - **Chạy tiếp khi gặp lỗi** — tuỳ chọn chạy nốt phần còn lại của script và liệt kê câu lỗi.
 - **Tăng năng suất** — find & replace, **Format SQL** (`sql-formatter`), lưu ra `.sql` (`Ctrl+S`), và snippet dùng lại được.
 
@@ -98,7 +102,7 @@
 - **Yêu thích** — ghim các bảng, view và collection hay dùng.
 - **Lịch sử truy vấn** — lưu cục bộ trong SQLite; tìm kiếm được, nhấp đúp để chạy lại.
 - **Khôi phục không gian làm việc** — các tab đang mở được nhớ giữa các phiên; tab nào cần kết nối trực tiếp sẽ có nút reconnect inline.
-- **AI SQL** *(dùng key của bạn)* — sinh SQL từ ngôn ngữ tự nhiên, giải thích hoặc tối ưu một truy vấn, hoặc **chat nhiều lượt** để tinh chỉnh dần rồi chạy ngay bằng một cú nhấp. Mọi lời gọi đều nhận biết schema (bảng, cột, namespace hiện tại và hình dạng kết quả gần nhất). Dùng **Anthropic Claude** (mặc định `claude-opus-4-8`) hoặc **Google Gemini** (mặc định `gemini-2.5-flash`); provider, model và API key cấu hình trong Settings và lưu cục bộ.
+- **AI SQL** *(dùng key của bạn)* — sinh SQL từ ngôn ngữ tự nhiên, giải thích hoặc tối ưu một truy vấn, hoặc **chat nhiều lượt** để tinh chỉnh dần rồi chạy ngay bằng một cú nhấp. Mọi lời gọi đều nhận biết schema (bảng, cột, namespace hiện tại và hình dạng kết quả gần nhất). Dùng **Anthropic Claude** (mặc định `claude-opus-4-8`) hoặc **Google Gemini** (mặc định `gemini-2.5-flash`); provider, model và API key cấu hình trong Settings; key được giữ trong kho bí mật của hệ điều hành.
 - **Plugin** — manifest JSON khai báo thêm snippet SQL, lệnh trong menu chuột phải và formatter cột, không chứa mã thực thi. Xem [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Chia sẻ nhóm** — export cấu hình kết nối không kèm secret, và chuyển cả workspace (tab, mục yêu thích, snippet, lịch sao lưu, dashboard) giữa các máy.
 - **Cập nhật trong ứng dụng** — mỗi ngày kiểm tra một lần và báo phiên bản mới trên thanh trạng thái (tắt được); tải và cài bản phát hành đã ký tại Settings → Updates. Xem [docs/UPDATES.md](docs/UPDATES.md).
@@ -209,7 +213,7 @@ Xem [PLAN.md](PLAN.md) để biết thiết kế kỹ thuật đầy đủ và l
 ## Roadmap & changelog
 
 - **[ROADMAP.vi.md](ROADMAP.vi.md)** — các cột mốc đã phát hành và những gì đang cân nhắc tiếp theo.
-- **[CHANGELOG.vi.md](CHANGELOG.vi.md)** — lịch sử phiên bản (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0 → v1.5.0 → v1.5.1).
+- **[CHANGELOG.vi.md](CHANGELOG.vi.md)** — lịch sử phiên bản (v0.8.0 → v0.9.0 → v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0 → v1.5.0 → v1.5.1 → v1.6.0).
 - **[docs/PLUGINS.md](docs/PLUGINS.md)** — cách viết một manifest plugin.
 - **[docs/UPDATES.md](docs/UPDATES.md)** — bật cập nhật trong ứng dụng cho bản build của bạn.
 
@@ -219,7 +223,7 @@ Xem [PLAN.md](PLAN.md) để biết thiết kế kỹ thuật đầy đủ và l
 
 - Mật khẩu và secret SSH được lưu trong **kho credential của hệ điều hành**, không bao giờ trong `profiles.json`. File export cấu hình kết nối chỉ chứa cấu hình — không có mật khẩu, passphrase hay host key đã ghim.
 - Host key SSH dùng cơ chế **tin‑cậy‑lần‑đầu** với ghim SHA‑256; key bị thay đổi sẽ được cảnh báo, không bao giờ tự chấp nhận âm thầm.
-- API key của nhà cung cấp AI chỉ được giữ trong **settings cục bộ** và chỉ gửi tới nhà cung cấp bạn chọn.
+- API key của nhà cung cấp AI được giữ trong **kho bí mật của hệ điều hành**, do backend gắn vào request và chỉ gửi tới nhà cung cấp bạn chọn.
 - Mọi thay đổi đều được **preview trước khi thực thi** và các thao tác SQL chạy trong một transaction.
 - Plugin là **dữ liệu, không phải mã** — manifest chỉ khai báo được SQL và quy tắc định dạng, không gì khác.
 - Bản cập nhật chỉ được cài khi **chữ ký minisign** khớp với public key biên dịch trong bản build.

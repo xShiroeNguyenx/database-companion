@@ -209,9 +209,9 @@ export function UsersTab({ tab }: { tab: Tab }) {
   if (loading && !server) return <Spinner />;
   if (!server) return <ErrorBanner message={error ?? "Could not read the accounts."} />;
 
-  const leave = () => pending.length === 0 || confirmAction("Discard the unsaved changes to this account?");
-  const select = (a: Account) => {
-    if (a.ref === selected?.ref || !leave()) return;
+  const leave = async () => pending.length === 0 || confirmAction("Discard the unsaved changes to this account?");
+  const select = async (a: Account) => {
+    if (a.ref === selected?.ref || !(await leave())) return;
     setError(null);
     setMessage(null);
     setPane("privileges");
@@ -236,8 +236,8 @@ export function UsersTab({ tab }: { tab: Tab }) {
         <span className="text-sm font-medium">Users · {profile.name}</span>
         <button
           className={btn}
-          onClick={() => {
-            if (!leave()) return;
+          onClick={async () => {
+            if (!(await leave())) return;
             setSelected(null);
             void load();
           }}
@@ -638,7 +638,7 @@ function PasswordPane({
 
   // The backend builds the statement, so neither the log nor the history sees the password.
   const change = async () => {
-    if (!confirmAction(`Change the password of ${account.label}?`)) return;
+    if (!(await confirmAction(`Change the password of ${account.label}?`))) return;
     setBusy(true);
     setError(null);
     try {
@@ -820,7 +820,7 @@ function SqlBox({
   const [error, setError] = useState<string | null>(null);
   const statements = scriptStatements(sql, postgres ? "postgres" : "mysql");
   const run = async () => {
-    if (!confirmAction("Run these statements? They change accounts and privileges.")) return;
+    if (!(await confirmAction("Run these statements? They change accounts and privileges."))) return;
     setBusy(true);
     setError(null);
     try {

@@ -52,14 +52,19 @@ In the GitHub repository, **Settings → Secrets and variables → Actions**:
 1. Bump the version in **three** places — they must match:
    `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`.
 2. Update `CHANGELOG.md` (and the `.vi` / `.ja` translations).
-3. Tag and push:
+3. Write `docs/releases/vX.Y.Z.md`, the short notes for users. The workflow puts
+   them into the GitHub release and into `latest.json`, and the app shows them
+   as **plain text** before an update, so use short lines and no tables or
+   images. Later edits on GitHub do not reach the app.
+4. Push the release commit to `main` and wait for CI to pass. Then tag it and
+   push the tag:
 
    ```bash
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
 
-4. The workflow opens a **draft** release. Check the artifacts, then publish it —
+5. The workflow opens a **draft** release. Check the artifacts, then publish it —
    the updater only sees published releases.
 
 ## How the check behaves

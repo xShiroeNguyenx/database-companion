@@ -122,6 +122,10 @@ pub struct ExecOpts {
     /// are listed in `QueryResult::errors` and the rest still runs.
     #[serde(default = "default_true")]
     pub stop_on_error: bool,
+    /// Run in the manual transaction of this id instead of committing each
+    /// statement. Scripts then always end at the first error.
+    #[serde(default)]
+    pub tx_id: Option<String>,
     #[serde(skip)]
     pub token: Option<std::sync::Arc<super::session::QueryToken>>,
 }
@@ -142,6 +146,7 @@ impl Default for ExecOpts {
             query_id: None,
             full_values: false,
             stop_on_error: true,
+            tx_id: None,
             token: None,
         }
     }

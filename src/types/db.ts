@@ -117,6 +117,8 @@ export interface ExecOpts {
   query_id?: string;
   /** Long texts and binaries come whole instead of as previews. */
   full_values?: boolean;
+  /** Run in the manual transaction of this id (see `ipc.transaction`). */
+  tx_id?: string;
   /** false: a script goes on after a failure and lists it in `errors`. */
   stop_on_error?: boolean;
 }
@@ -260,7 +262,27 @@ export interface Capabilities {
   erd: boolean;
   mongo: boolean;
   redis: boolean;
+  read_only: boolean;
 }
+
+/** State of a query tab's manual transaction. */
+export interface TxState {
+  open: boolean;
+  /** Statements since the last commit that may have changed something. */
+  changes: number;
+  /** Only a rollback is possible (PostgreSQL after an error). */
+  failed: boolean;
+  /** Something that happened to it unasked. */
+  note: string | null;
+}
+
+/** A statement worth asking about before it runs. */
+export interface Risk {
+  kind: "no_where" | "destructive";
+  statement: string;
+}
+
+export type Environment = "" | "production" | "staging" | "development";
 
 export interface KeyEntry {
   key: string;
@@ -319,6 +341,9 @@ export interface ConnectionProfile {
   hidden_databases: string;
   /** SQLite: databases ATTACHed on every connection. */
   sqlite_attach: SqliteAttach[];
+  /** Refuse everything that writes. Applies from the next connect. */
+  read_only: boolean;
+  environment: Environment;
 }
 
 export interface SqliteAttach {

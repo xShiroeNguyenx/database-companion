@@ -3,6 +3,7 @@ import { Field, Modal, btn, btnPrimary, inputCls } from "../ui";
 import { useSettings } from "../../stores/settings";
 import { forgetAllViews } from "../../stores/tableViews";
 import { LogFileSettings, ShortcutsSection } from "./ShortcutsSection";
+import { AiKeyField } from "./AiKeyField";
 import { PluginsSection } from "./PluginsSection";
 import { SharingSection } from "./SharingSection";
 import { UpdatesSection } from "./UpdatesSection";
@@ -153,15 +154,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
               {s.aiProvider === "claude" ? (
                 <>
-                  <Field label="Anthropic API key">
-                    <input
-                      className={inputCls}
-                      type="password"
-                      placeholder="sk-ant-…"
-                      value={s.aiApiKey}
-                      onChange={(e) => s.update({ aiApiKey: e.target.value })}
-                    />
-                  </Field>
+                  <AiKeyField key="claude" provider="claude" label="Anthropic API key" placeholder="sk-ant-…" />
                   <Field label="Model">
                     <input
                       className={inputCls}
@@ -172,15 +165,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </>
               ) : (
                 <>
-                  <Field label="Gemini API key">
-                    <input
-                      className={inputCls}
-                      type="password"
-                      placeholder="AIza…"
-                      value={s.geminiApiKey}
-                      onChange={(e) => s.update({ geminiApiKey: e.target.value })}
-                    />
-                  </Field>
+                  <AiKeyField key="gemini" provider="gemini" label="Gemini API key" placeholder="AIza…" />
                   <Field label="Model">
                     <input
                       className={inputCls}
@@ -191,7 +176,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </>
               )}
               <p className="text-[11px] leading-5 text-zinc-500">
-                Keys are stored locally in this app and never included in exported workspaces.
+                Keys are kept in the credential store of your system, like passwords, and are never
+                included in exported workspaces.
                 Used for NL→SQL, Explain, Optimize and the AI chat in the query editor — each call
                 sends your schema (table and column names) to the provider.
               </p>

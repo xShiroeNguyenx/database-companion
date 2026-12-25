@@ -386,7 +386,7 @@ pub async fn import_csv(
     spec: CsvImportSpec,
     on_progress: Channel<ProgressEvent>,
 ) -> Result<String, AppError> {
-    let conn = state.connection(&profile_id)?;
+    let conn = state.writable(&profile_id)?;
     let job_id = Uuid::new_v4().to_string();
 
     // Check the mapping before any row is written.
@@ -619,7 +619,7 @@ fn qualify(engine: &str, ns: &NamespacePath, name: &str) -> String {
     }
 }
 
-fn dialect_of(engine: &str) -> Dialect {
+pub(crate) fn dialect_of(engine: &str) -> Dialect {
     match engine {
         "postgres" => Dialect::Postgres,
         "sqlite" => Dialect::Sqlite,
@@ -959,7 +959,7 @@ pub async fn run_sql_file_progress(
     stop_on_error: bool,
     on_progress: Channel<ProgressEvent>,
 ) -> Result<String, AppError> {
-    let conn = state.connection(&profile_id)?;
+    let conn = state.writable(&profile_id)?;
     let engine = state.profiles.get(&profile_id)?.engine;
     let job_id = Uuid::new_v4().to_string();
 
@@ -1023,7 +1023,7 @@ pub async fn data_transfer(
     on_progress: Channel<ProgressEvent>,
 ) -> Result<String, AppError> {
     let src = state.connection(&spec.src_profile)?;
-    let dest = state.connection(&spec.dest_profile)?;
+    let dest = state.writable(&spec.dest_profile)?;
     let src_engine = state.profiles.get(&spec.src_profile)?.engine;
     let dest_engine = state.profiles.get(&spec.dest_profile)?.engine;
     let sessions = state.sessions.clone();

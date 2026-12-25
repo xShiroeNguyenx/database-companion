@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ipc, type AppInfo } from "../../lib/ipc";
+import { confirmQuit } from "../../stores/transactions";
 import { installUpdate, UpdaterNotConfigured } from "../../lib/updater";
 import { isNewerVersion } from "../../lib/updateCheck";
 import { useSettings } from "../../stores/settings";
@@ -49,7 +50,8 @@ export function UpdatesSection() {
   };
 
   const install = async () => {
-    if (!update) return;
+    // Installing restarts the app.
+    if (!update || !(await confirmQuit())) return;
     setState("installing");
     setError(null);
     try {

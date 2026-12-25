@@ -6,6 +6,33 @@ All notable changes to Database Companion are documented here. The format is bas
 
 ---
 
+## [1.6.0] — 2026-12-25
+
+Safer work on production: read‑only connections, environment labels, questions before dangerous statements, and manual commit.
+
+### Added
+- **Read‑only connections** — an option in the connection settings that refuses everything that writes: the editor, the grid, the designer, imports, restores, sync, MongoDB and Redis. MySQL/MariaDB, PostgreSQL and SQLite are also told to refuse writes themselves. Procedures cannot be called, because they may change data. It guards against mistakes; for a real lock, use an account without write rights.
+- **Environment labels** — mark a connection as Production, Staging or Development. The label shows in the tree, on tabs and in the status bar.
+- **Typed confirmation on production** — DROP, TRUNCATE, `ALTER … DROP`, updates and deletes without WHERE, SQL files, and Redis commands such as `FLUSHALL` ask for the database name before they run.
+- **Warning for UPDATE and DELETE without WHERE** on every connection.
+- **Manual commit** — an option of each query tab (*Options → Manual commit*). Runs stay in one transaction until you press *Commit* or *Rollback*; closing the tab, disconnecting or quitting asks first. MySQL commits by itself around statements such as CREATE and DROP, and the tab says so when it happens.
+- **Compare query plans** — in the plan viewer, *Keep to compare* puts a plan aside. Add an index or change the query, re‑run, and both plans stand side by side: which steps changed, which index is used now, and how cost and time moved.
+
+### Changed
+- **AI keys moved to the credential store** of your system, where passwords already are. Before, they were kept unencrypted in the app's local settings. Existing keys move by themselves at the first start; the app no longer shows a saved key, only lets you replace or remove it.
+- Saving a connection with a different read‑only setting disconnects it, so the open connection never works in the old mode.
+
+### Fixed
+- **A `BEGIN` without `COMMIT` in a query tab stayed open on a shared connection**, and could hold back or swallow later changes made anywhere in the app. It is now rolled back at the end of the run, with a message.
+- **Questions before deleting, discarding or closing never appeared**, and the action went ahead at once, for example when deleting a connection or clearing the history. The app now asks in its own dialog and waits for the answer.
+- **An error could go unseen after a successful INSERT, UPDATE or DELETE**: when the next run in the tab failed, *Messages* still showed the success of the run before. The error now comes first.
+- **The plan viewer left steps out**: on MariaDB only the last table of a join and no subqueries, on MySQL 8 with ANALYZE every filter and most index lookups. MySQL costs were missing as well.
+- **ANALYZE in the plan viewer failed on MariaDB**, which has its own command for it.
+- With ANALYZE, the bars of the plan viewer now show measured time as described, not estimated cost.
+- Light theme: amber, green and blue text was too pale to read.
+
+---
+
 ## [1.5.1] — 2026-12-24
 
 Queries work again on MySQL-compatible servers that v1.3.0 to v1.5.0 could not read from.

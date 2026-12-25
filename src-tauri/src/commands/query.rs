@@ -1,7 +1,10 @@
 use tauri::State;
 
 use crate::core::query::{ExecOpts, Page, QueryInput, QueryResult};
+use crate::commands::transfer::dialect_of;
 use crate::core::session::CancelTarget;
+use crate::core::sql_guard::{self, Risk};
+use crate::core::transaction::{TxAction, TxState};
 use crate::core::value::full_values_scope;
 use crate::error::AppError;
 use crate::state::AppState;
@@ -88,6 +91,37 @@ pub async fn cancel_query(
         state.connection(&profile_id)?.cancel_backend(id).await?;
     }
     Ok(true)
+}
+
+/// What to ask about before running `input`: updates of every row, drops…
+#[tauri::command]
+pub async fn query_risks(
+    state: State<'_, AppState>,
+    profile_id: String,
+    input: QueryInput,
+) -> Result<Vec<Risk>, AppError> {
+    Ok(sql_guard::risks(&input, dialect_of(&state.profiles.get(&profile_id)?.engine)))
+}
+
+/// The same for statements that are already split (designer, drop dialogs…).
+#[tauri::command]
+pub async fn statement_risks(
+    state: State<'_, AppState>,
+    profile_id: String,
+    statements: Vec<String>,
+) -> Result<Vec<Risk>, AppError> {
+    Ok(sql_guard::sql_risks(&statements, dialect_of(&state.profiles.get(&profile_id)?.engine)))
+}
+
+/// Commit, roll back, release or look at a query tab's manual transaction.
+#[tauri::command]
+pub async fn transaction(
+    state: State<'_, AppState>,
+    profile_id: String,
+    tx_id: String,
+    action: TxAction,
+) -> Result<TxState, AppError> {
+    state.connection(&profile_id)?.transaction(&tx_id, action, &state.sessions).await
 }
 
 #[tauri::command]

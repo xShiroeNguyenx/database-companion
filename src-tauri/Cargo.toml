@@ -1,6 +1,6 @@
 [package]
 name = "database-companion"
-version = "1.5.1"
+version = "1.6.0"
 description = "Database management tool (Navicat-like) for MySQL/MariaDB, PostgreSQL, SQLite, MongoDB, Redis"
 authors = ["Nguyễn Sơn Khánh"]
 license = "MIT OR Apache-2.0"
@@ -56,6 +56,10 @@ keyring = "3"
 tauri-plugin-window-state = "2.4.1"
 # SSH tunnel — pure-Rust; `ring` backend avoids the aws-lc-rs C/NASM build on MSVC.
 russh = { version = "0.61", default-features = false, features = ["ring", "flate2", "rsa"] }
+# Calls to the AI providers. Same crates and TLS setup as the updater: the
+# system's certificates and proxy, `ring` for the cryptography.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rust_xlsxwriter = { version = "0.95.0", features = ["constant_memory"] }
 
 # --- Per-platform credential store -------------------------------------------

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { askYesNo } from "./confirm";
 import { keysOf, type ShortcutId, type ShortcutMap } from "../lib/shortcuts";
 
 export type ThemeMode = "dark" | "light";
@@ -16,12 +17,8 @@ export interface Settings {
   theme: ThemeMode;
   /** Which AI backend to use for SQL features. */
   aiProvider: AiProvider;
-  /** Anthropic API key for AI SQL features (stored locally). */
-  aiApiKey: string;
   /** Claude model id for AI features. */
   aiModel: string;
-  /** Google Gemini API key (stored locally). */
-  geminiApiKey: string;
   /** Gemini model id. */
   geminiModel: string;
   /** Wrap long lines in the SQL editor. */
@@ -48,9 +45,7 @@ const DEFAULTS: Settings = {
   confirmDialogs: true,
   theme: "dark",
   aiProvider: "claude",
-  aiApiKey: "",
   aiModel: "claude-opus-4-8",
-  geminiApiKey: "",
   geminiModel: "gemini-2.5-flash",
   wordWrap: false,
   logToFile: false,
@@ -62,12 +57,29 @@ const DEFAULTS: Settings = {
   shortcuts: {},
 };
 
-const STORAGE_KEY = "dbc.settings";
+export const SETTINGS_KEY = "dbc.settings";
+
+const OLD_KEY_FIELDS = ["aiApiKey", "geminiApiKey"];
+
+/** Old keys that are not in the credential store yet must survive a change of settings. */
+function oldKeys(): Record<string, unknown> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Record<string, unknown>;
+    return Object.fromEntries(OLD_KEY_FIELDS.filter((f) => raw[f]).map((f) => [f, raw[f]]));
+  } catch {
+    return {};
+  }
+}
 
 function load(): Settings {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Settings>) };
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) {
+      const s = { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Settings>) };
+      // Keys of older versions: `aiKeys.ts` moves them, nothing else needs them.
+      for (const field of OLD_KEY_FIELDS) delete (s as unknown as Record<string, unknown>)[field];
+      return s;
+    }
   } catch {
     // Corrupt storage → fall back to defaults.
   }
@@ -77,16 +89,15 @@ function load(): Settings {
 function persist(s: Settings) {
   try {
     localStorage.setItem(
-      STORAGE_KEY,
+      SETTINGS_KEY,
       JSON.stringify({
+        ...oldKeys(),
         batchSize: s.batchSize,
         editorFontSize: s.editorFontSize,
         confirmDialogs: s.confirmDialogs,
         theme: s.theme,
         aiProvider: s.aiProvider,
-        aiApiKey: s.aiApiKey,
         aiModel: s.aiModel,
-        geminiApiKey: s.geminiApiKey,
         geminiModel: s.geminiModel,
         wordWrap: s.wordWrap,
         logToFile: s.logToFile,
@@ -144,7 +155,6 @@ export function useKeyHint(id: ShortcutId): string {
  * Confirm a destructive action, honouring the "confirm dialogs" setting.
  * When confirmations are disabled the action proceeds silently.
  */
-export function confirmAction(message: string): boolean {
-  if (!useSettings.getState().confirmDialogs) return true;
-  return confirm(message);
+export async function confirmAction(message: string): Promise<boolean> {
+  return !useSettings.getState().confirmDialogs || askYesNo(message);
 }

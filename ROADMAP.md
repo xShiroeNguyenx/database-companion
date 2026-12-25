@@ -79,9 +79,18 @@ The third round of HeidiSQL catch‑up.
 - **Schema tree** — drop views, routines, triggers, events, databases, schemas and several tables at once.
 - **MySQL time zones** — connections follow the server; dumps and transfers keep the same moment between servers.
 
-### ✅ v1.5.0 — Update notice *(current)*
+### ✅ v1.5.0 — Update notice
 
 - **Update notice** — a daily check that announces a new version in the status bar, and never installs it on its own.
+
+### ✅ v1.6.0 — Safer work on production *(current)*
+
+- **Read‑only connections** — refused by the app and by the server.
+- **Environment labels** — Production, Staging, Development; dangerous statements on production ask for the database name.
+- **Warning** for UPDATE and DELETE without WHERE.
+- **Manual commit** — a query tab can keep its changes in a transaction until Commit or Rollback.
+- **Plan comparison** — two query plans side by side, to see what an index actually changed.
+- **AI keys** kept in the system's credential store.
 
 ---
 
@@ -89,8 +98,7 @@ The third round of HeidiSQL catch‑up.
 
 These are directions we are exploring, not commitments. Priorities may shift based on feedback.
 
-- **More engines** — Microsoft SQL Server, Oracle, ClickHouse.
-- **Plan diffing** — compare two query plans side by side to see what an index actually changed.
+- **More engines** — Oracle.
 - **Richer plugins** — contributing panels and export formats, not just SQL and formatting.
 - **Workspace sync over a server** — today's sharing is file‑based; a hosted option could keep a team in step automatically.
 

@@ -6,6 +6,7 @@ use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
+use crate::core::sql_guard::read_only_statement;
 use crate::drivers::sql_common::{split_statements, Dialect};
 use crate::error::AppError;
 use crate::storage::profiles::SqliteAttach;
@@ -97,8 +98,12 @@ pub fn session_setup(
     startup_sql: &str,
     timeout_secs: u32,
     attach: &[SqliteAttach],
+    read_only: bool,
 ) -> Result<SessionSetup, AppError> {
     let mut statements = Vec::new();
+    // Around the startup script: it must not write, nor end the mode.
+    let lock = if read_only { read_only_statement(engine) } else { None };
+    statements.extend(lock.map(String::from));
     if engine == "sqlite" {
         statements.extend(attach_statements(attach)?);
     }
@@ -107,6 +112,7 @@ pub fn session_setup(
             AppError::Config(format!("a startup script is not supported for {engine} connections"))
         })?;
         statements.extend(split_statements(startup_sql, d));
+        statements.extend(lock.map(String::from));
     }
     Ok(SessionSetup { statements, timeout: timeout_statements(engine, timeout_secs)? })
 }
@@ -250,12 +256,15 @@ mod tests {
 
     #[test]
     fn session_setup_orders_attach_before_script() {
-        let s = session_setup("sqlite", "PRAGMA cache_size = -2000;\nPRAGMA foreign_keys = ON;", 0, &[att("aux", "a.db")]).unwrap();
+        let s = session_setup("sqlite", "PRAGMA cache_size = -2000;\nPRAGMA foreign_keys = ON;", 0, &[att("aux", "a.db")], false).unwrap();
         assert_eq!(s.statements.len(), 3);
         assert!(s.statements[0].starts_with("ATTACH"));
         assert!(s.timeout.is_empty());
-        assert!(session_setup("mysql", "", 0, &[att("ignored", "")]).unwrap().is_empty());
-        assert!(session_setup("redis", "SELECT 1", 0, &[]).is_err());
+        assert!(session_setup("mysql", "", 0, &[att("ignored", "")], false).unwrap().is_empty());
+        assert!(session_setup("redis", "SELECT 1", 0, &[], false).is_err());
+        let ro = session_setup("mysql", "SET @a = 1", 0, &[], true).unwrap().statements;
+        assert_eq!(ro, ["SET SESSION TRANSACTION READ ONLY", "SET @a = 1", "SET SESSION TRANSACTION READ ONLY"]);
+        assert_eq!(session_setup("postgres", "", 0, &[], true).unwrap().statements.len(), 1);
     }
 
     /// RFC 7677 §3: user "user", password "pencil". The server signature is

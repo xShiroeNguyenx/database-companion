@@ -9,6 +9,7 @@ use crate::core::query::{
     IndexInfo, Namespace, NamespacePath, QueryInput, QueryResult, RowChange, TableDef,
 };
 use crate::core::session::SessionRegistry;
+use crate::core::transaction::{TxAction, TxPool, TxState};
 use crate::core::value::DbValue;
 use crate::error::AppError;
 
@@ -24,6 +25,7 @@ use super::sql_exec::{apply_session_setup, preflight_session_setup, run_script, 
 
 pub struct SqliteDriver {
     pool: SqlitePool,
+    txs: TxPool<Sqlite>,
 }
 
 impl SqliteDriver {
@@ -37,9 +39,11 @@ impl SqliteDriver {
         path: &str,
         setup: crate::core::admin::SessionSetup,
     ) -> Result<Self, AppError> {
+        let read_only = crate::core::sql_guard::read_only_statement("sqlite")
+            .is_some_and(|s| setup.statements.iter().any(|x| x == s));
         let opts = SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true)
+            .create_if_missing(!read_only)
             .foreign_keys(true);
         preflight_session_setup::<Sqlite>(&opts, &setup).await?;
         let pool = SqlitePoolOptions::new()
@@ -54,7 +58,7 @@ impl SqliteDriver {
             .connect_with(opts)
             .await
             .map_err(|e| AppError::Driver(e.to_string()))?;
-        Ok(Self { pool })
+        Ok(Self { pool, txs: TxPool::new(Dialect::Sqlite) })
     }
 
     fn q(ident: &str) -> String {
@@ -364,6 +368,7 @@ impl Connection for SqliteDriver {
             QueryInput::Sql { text } => {
                 run_script(
                     &self.pool,
+                    &self.txs,
                     Dialect::Sqlite,
                     &text,
                     &opts,
@@ -376,6 +381,15 @@ impl Connection for SqliteDriver {
             }
             _ => Err(AppError::Unsupported("only SQL on SQLite".into())),
         }
+    }
+
+    async fn transaction(
+        &self,
+        id: &str,
+        action: TxAction,
+        sessions: &SessionRegistry,
+    ) -> Result<TxState, AppError> {
+        self.txs.act(id, action, sessions).await
     }
 
     async fn apply_row_changes(
@@ -528,6 +542,7 @@ impl Connection for SqliteDriver {
     }
 
     async fn close(&self) {
+        self.txs.clear();
         self.pool.close().await;
     }
 }

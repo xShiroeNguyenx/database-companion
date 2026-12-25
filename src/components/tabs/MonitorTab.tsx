@@ -68,7 +68,7 @@ export function MonitorTab({ tab }: { tab: Tab }) {
   }, [auto, view, loadProc]);
 
   const kill = async (id: string) => {
-    if (!pid || !confirmAction(`Kill session ${id}?`)) return;
+    if (!pid || !(await confirmAction(`Kill session ${id}?`))) return;
     try {
       await ipc.killProcess(pid, id);
       await loadProc();

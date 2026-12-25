@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { EntityPath, NamespacePath, TableDef } from "../types/db";
 import { activeAfterClose } from "../lib/tabs";
 import { useConnections } from "./connections";
+import { confirmLoss, releaseTx, unsavedInTabs } from "./transactions";
 
 export type TabKind =
   | "welcome"
@@ -38,6 +39,8 @@ export interface TabPayload {
   objectKind?: string;
   /** table tab: WHERE filter to open with (foreign-key navigation) */
   initialWhere?: string;
+  /** query tab: runs stay in a transaction until Commit or Rollback */
+  manualCommit?: boolean;
 }
 
 export interface Tab {
@@ -127,14 +130,19 @@ export const useTabs = create<TabsStore>((set, get) => ({
 
   close: (id) => get().closeMany([id]),
 
-  closeMany: (ids) =>
-    set((s) => {
-      const closed = new Set(ids);
-      return {
+  closeMany: (ids) => {
+    const closed = new Set(ids);
+    const pending = unsavedInTabs(closed);
+    const close = () => {
+      ids.forEach(releaseTx);
+      set((s) => ({
         tabs: s.tabs.filter((t) => !closed.has(t.id)),
         activeId: activeAfterClose(s.tabs.map((t) => t.id), s.activeId, closed),
-      };
-    }),
+      }));
+    };
+    if (pending === 0) close();
+    else void confirmLoss(pending).then((ok) => ok && close());
+  },
 
   step: (delta) =>
     set((s) => {
